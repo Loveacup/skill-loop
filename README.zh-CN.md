@@ -12,7 +12,7 @@
 
 手机阅读细节时可[打开原尺寸信息图](assets/learning-loop.svg)。
 
-**v6.3.0 · Markdown 技能 · MIT**
+**v6.3.1 · Markdown 技能 · MIT**
 
 </div>
 

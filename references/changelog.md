@@ -2,6 +2,14 @@
 
 Version entries describe changes, not proof that a runtime loaded or correctly used them. Deployment and publication require their own evidence. This maintained family uses its existing history and [core requirements](./core-requirements.md); v6.2.0 makes that record format optional for smaller skills rather than universal.
 
+## v6.3.1 — 2026-12-22
+
+**Improved.** CR03, CR09: [Author](author.md#give-direction-and-usable-knowledge) adds a durability filter for creating, keeping or retiring a skill. Short-lived model-crutch guidance stays as thin as possible and retires once a new model handles the task unaided. Compounding assets keep earning maintenance: author taste and opinion boundaries, real environment and tool contracts, external deterministic verifiers independent of model self-assessment, and privacy, permission or compliance hard boundaries.
+
+**Preserved.** Existing discovery, authoring, verification, evolution, privacy and release guidance; CR01-CR11, semantic reconciliation across planes and separate apply, deploy and publish authority.
+
+**Evidence.** Offline `python3 scripts/check.py` validated links, anchors, version markers and diagram assets. A positive and a nearby near-miss offline authoring scenario checked the filter's distinction between model-crutch and compounding guidance. Document-level verification only; no runtime load or cross-model performance claim.
+
 ## v6.3.0 — 2026-10-28
 
 **Standalone packaging.** Maintenance moves to [Loveacup/skill-authoring](https://github.com/Loveacup/skill-authoring). The optional local adapter now discovers installation-specific authority instead of prescribing personal paths and records. Adds bilingual onboarding, an original conceptual diagram, MIT license and an offline documentation checker. CR01-CR11 and the authoring/evolution methods remain intact; packaging does not deploy or retire any consumer. Historical validation statements below describe their original scope, not new standalone runtime tests.

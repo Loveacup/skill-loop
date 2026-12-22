@@ -12,7 +12,7 @@ English | [简体中文](README.zh-CN.md)
 
 [Open the diagram at full size](assets/learning-loop.svg) for small labels on mobile.
 
-**v6.3.0 · Markdown skill · MIT**
+**v6.3.1 · Markdown skill · MIT**
 
 </div>
 

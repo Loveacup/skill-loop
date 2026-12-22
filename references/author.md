@@ -42,6 +42,13 @@ For example, a document-extraction skill can explain how to recognize a missing 
 
 Write for the task, not for one model. A shared skill guides every contributor's agent, and those agents run different models. A constraint that exists only to compensate for one model's past behavior—acting without permission, skipping checks, stopping early—belongs in that host's adapter or carries its reason inline, so a model without that weakness is not overconstrained by it.
 
+A durability filter applies whenever you create, keep or retire a skill, including "new model" audits: separate guidance that will expire with the current model from assets that compound across model generations.
+
+- **Short-lived model-crutch skills.** Micro-procedures, workaround steps or routine playbooks that patch a current model's weakness: write the thinnest version that works, avoid heavy investment and retire the skill once a new model handles the task unaided.
+- **Compounding taste and contracts.** Author taste and opinion boundaries, plus real environment and tool contracts, stay valuable because a stronger model still has to learn them from you or the environment.
+- **Compounding external verifiers.** External deterministic checks that do not depend on model self-assessment keep their value when the executing model changes.
+- **Compounding hard boundaries.** Privacy, permission and compliance hard boundaries stay with durable skills because stronger capability does not absorb the organization's obligations or the user's authorization.
+
 Choose engineering from the actual use. A one-off analysis may need only a direct script; a personal tool usually needs a clear working path, not multi-tenant infrastructure. Shared services need the protections justified by their real exposure and commitments, not every possible safeguard. In each setting, preserve required behavior, authorization and data integrity. Reuse project capabilities, standard-library or native platform features, and installed dependencies when they fit; introduce a new mechanism to close a concrete gap, not to reach the end of a mandatory search ladder.
 
 An instruction earns its place by supplying useful knowledge or changing a consequential decision. For a safeguard, explain what it detects and what rejection, recovery or diagnosis accomplishes. Do not infer value or waste from names such as checksum, retry or compatibility layer. Inspect an existing protection before narrowing it; lack of an explanation is not evidence it is useless. Reduce the cause of repeated confirmation or overengineering in the owning rule rather than appending another ban. A larger change can be the simplest complete solution when required callers, state or tests must change together.
