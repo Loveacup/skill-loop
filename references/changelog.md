@@ -2,6 +2,14 @@
 
 Version entries describe changes, not proof that a runtime loaded or correctly used them. Deployment and publication require their own evidence. This maintained family uses its existing history and [core requirements](./core-requirements.md); v6.2.0 makes that record format optional for smaller skills rather than universal.
 
+## v6.3.2 — 2026-12-23
+
+**Improved.** [Evolution](evolution.md) separates cross-domain lessons from specialist techniques, attributes effects to logical changes and records why proposals were declined. It explains how to isolate evaluation material and reserve enforcement changes for explicit approval.
+
+**Preserved.** Discovery and entrypoint guidance, existing learning records, proportionate checks and separate authority for deployment and publication remain unchanged.
+
+**Evidence.** Offline documentation checks and a manual walkthrough of contrasting cases only. Runtime loading and cross-model performance were not tested.
+
 ## v6.3.1 — 2026-12-22
 
 **Improved.** CR03, CR09: [Author](author.md#give-direction-and-usable-knowledge) adds a durability filter for creating, keeping or retiring a skill. Short-lived model-crutch guidance stays as thin as possible and retires once a new model handles the task unaided. Compounding assets keep earning maintenance: author taste and opinion boundaries, real environment and tool contracts, external deterministic verifiers independent of model self-assessment, and privacy, permission or compliance hard boundaries.
