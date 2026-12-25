@@ -2,6 +2,7 @@
 """Offline deterministic unit tests for skill-loop v2.2 portable engine."""
 from __future__ import annotations
 
+import importlib.util
 import io
 import json
 import os
@@ -572,6 +573,94 @@ class TestSkillLoopEngine(unittest.TestCase):
             self.assertIn("portable leak (host_path) in references/guide.md", leak_b.stdout)
             self.assertIn("portable leak (private_ip) in references/guide.md", leak_b.stdout)
             self.assertNotIn("portable leak (email)", leak_b.stdout)
+
+    def test_check_py_blocks_path_traversal_and_bad_symlinks(self):
+        check_script = ENGINE_DIR.parent / "scripts" / "check.py"
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+
+        def run_check(root: Path) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                [sys.executable, str(check_script), "--root", str(root), "--portable", "--standalone"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            outside = base / "outside.md"
+            outside.write_text("# Outside\n\nSee [x](nope.md).\n", encoding="utf-8")
+            outside_secret = base / "outside_secret.md"
+            outside_secret.write_text("# Outside Secret\n", encoding="utf-8")
+
+            pkg = base / "pkg"
+            refs = pkg / "references"
+            refs.mkdir(parents=True)
+            skill_md = pkg / "SKILL.md"
+            header = (
+                "---\n"
+                "name: sample-skill\n"
+                "description: Clean temporary skill fixture for check.py tests.\n"
+                "version: 1.0.0\n"
+                "---\n\n"
+                "# Sample Skill\n\n"
+            )
+
+            # 1. Relative path traversal to existing outside doc with a broken link
+            skill_md.write_text(header + "See [escape](../outside.md).\n", encoding="utf-8")
+            res1 = run_check(pkg)
+            self.assertEqual(res1.returncode, 2, msg=res1.stdout + res1.stderr)
+            self.assertIn("escapes skill root", res1.stdout)
+            self.assertNotIn("nope.md", res1.stdout)
+            self.assertEqual(res1.stderr, "")
+
+            # 2. Absolute path link escaping skill root
+            skill_md.write_text(header + "See [abs](/etc/hosts).\n", encoding="utf-8")
+            res2 = run_check(pkg)
+            self.assertEqual(res2.returncode, 2, msg=res2.stdout + res2.stderr)
+            self.assertIn("escapes skill root", res2.stdout)
+            self.assertEqual(res2.stderr, "")
+
+            # 3. Escaping symlink inside references/ linked from SKILL.md
+            esc_link = refs / "link.md"
+            os.symlink("../../outside_secret.md", esc_link)
+            skill_md.write_text(header + "See [sym](references/link.md).\n", encoding="utf-8")
+            res3 = run_check(pkg)
+            self.assertEqual(res3.returncode, 2, msg=res3.stdout + res3.stderr)
+            self.assertIn("symlink escapes skill root", res3.stdout)
+            self.assertEqual(res3.stderr, "")
+
+            # 4. Broken/dangling symlinks outside and inside ORPHAN_DIRS
+            esc_link.unlink()
+            (refs / "guide.md").write_text("# Guide\n\nClean guide.\n", encoding="utf-8")
+            skill_md.write_text(header + "See [guide](references/guide.md).\n", encoding="utf-8")
+            dangling_top = pkg / "dangling.txt"
+            dangling_ref = refs / "broken.md"
+            os.symlink("missing_target.txt", dangling_top)
+            os.symlink("missing.md", dangling_ref)
+            res4 = run_check(pkg)
+            self.assertEqual(res4.returncode, 2, msg=res4.stdout + res4.stderr)
+            self.assertIn("broken symlink: dangling.txt", res4.stdout)
+            self.assertIn("broken symlink: references/broken.md", res4.stdout)
+            self.assertEqual(res4.stderr, "")
+
+            # 5. Direct validate_package(sym_root) when root itself is a symlink
+            dangling_top.unlink()
+            dangling_ref.unlink()
+            sym_root = base / "sym-pkg"
+            os.symlink(pkg, sym_root)
+            prev_dont_write = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec = importlib.util.spec_from_file_location("skill_loop_check_b1", check_script)
+                self.assertIsNotNone(spec)
+                self.assertIsNotNone(spec.loader)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                self.assertEqual(mod.validate_package(sym_root, portable=True), [])
+            finally:
+                sys.dont_write_bytecode = prev_dont_write
 
 
 if __name__ == "__main__":

@@ -13,6 +13,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "engine"))
@@ -64,6 +65,14 @@ def _parse_frontmatter(text: str) -> dict[str, str]:
     return meta
 
 
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
 def validate_package(
     target: Path,
     *,
@@ -71,8 +80,16 @@ def validate_package(
     max_skill_bytes: int = 12288,
     max_desc_bytes: int = 400,
 ) -> list[str]:
+    target = Path(target).resolve()
     errors: list[str] = []
     skill_md = target / "SKILL.md"
+    if skill_md.is_symlink():
+        try:
+            resolved_skill = skill_md.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return ["broken symlink: SKILL.md"]
+        if not _is_within(resolved_skill, target):
+            return ["symlink escapes skill root: SKILL.md"]
     if not skill_md.is_file():
         return [f"missing SKILL.md under {target}"]
 
@@ -89,36 +106,62 @@ def validate_package(
     if len(desc.encode("utf-8")) > max_desc_bytes:
         errors.append(f"description {len(desc.encode('utf-8'))}B > {max_desc_bytes}B")
 
+    # Full-tree symlink check before link BFS, orphan, graph, and privacy scans
+    bad_symlinks: set[Path] = set()
+    for p in sorted(target.rglob("*")):
+        rel = p.relative_to(target)
+        if any(part in SKIP_PARTS for part in rel.parts):
+            continue
+        if p.is_symlink():
+            try:
+                resolved_sym = p.resolve(strict=True)
+            except (OSError, RuntimeError):
+                errors.append(f"broken symlink: {rel.as_posix()}")
+                bad_symlinks.add(p)
+                continue
+            if not _is_within(resolved_sym, target):
+                errors.append(f"symlink escapes skill root: {rel.as_posix()}")
+                bad_symlinks.add(p)
+                continue
+
     # BFS reachability & link check
     visited: set[Path] = {skill_md.resolve()}
     queue: deque[Path] = deque([skill_md.resolve()])
     while queue:
         cur = queue.popleft()
+        cur_rel = cur.relative_to(target).as_posix()
         cur_txt = cur.read_text(encoding="utf-8", errors="replace")
         for dest in _extract_links(cur_txt):
             if dest.startswith(("http://", "https://", "mailto:", "#")):
                 continue
-            rel_part = dest.split("#", 1)[0]
+            rel_part = unquote(dest.split("#", 1)[0])
             if not rel_part:
                 continue
-            nxt = (cur.parent / rel_part).resolve()
-            if not nxt.exists():
-                errors.append(f"broken link in {cur.relative_to(target)}: {dest}")
+            try:
+                nxt = (cur.parent / rel_part).resolve()
+            except (OSError, RuntimeError):
+                errors.append(f"broken link in {cur_rel}: {dest}")
                 continue
-            if nxt.suffix.lower() == ".md" and nxt not in visited:
+            if not _is_within(nxt, target):
+                errors.append(f"link escapes skill root in {cur_rel}: {dest}")
+                continue
+            if not nxt.exists():
+                errors.append(f"broken link in {cur_rel}: {dest}")
+                continue
+            if nxt.suffix.lower() == ".md" and nxt.is_file() and nxt not in visited:
                 visited.add(nxt)
                 queue.append(nxt)
 
     for p in sorted(target.rglob("*.md")):
         rel = p.relative_to(target)
-        if any(part in SKIP_PARTS for part in rel.parts):
+        if any(part in SKIP_PARTS for part in rel.parts) or p in bad_symlinks or not p.is_file():
             continue
         if rel.parts[0] in ORPHAN_DIRS and p.resolve() not in visited:
             errors.append(f"unreferenced orphan doc: {rel.as_posix()}")
 
     # Validate causal graph if present
     graph_file = target / "graph.json"
-    if graph_file.is_file():
+    if graph_file not in bad_symlinks and graph_file.is_file() and _is_within(graph_file.resolve(), target):
         g = graph_loop.load_graph(graph_file)
         for g_err in graph_loop.validate_graph(g):
             errors.append(f"graph.json: {g_err}")
@@ -127,7 +170,9 @@ def validate_package(
     if portable:
         for p in sorted(target.rglob("*")):
             rel = p.relative_to(target)
-            if any(part in SKIP_PARTS for part in rel.parts) or not p.is_file():
+            if any(part in SKIP_PARTS for part in rel.parts) or p in bad_symlinks or not p.is_file():
+                continue
+            if not _is_within(p.resolve(), target):
                 continue
             if p.suffix.lower() not in (".md", ".py", ".json", ".yaml", ".yml", ".sh", ".ts", ".js"):
                 continue
