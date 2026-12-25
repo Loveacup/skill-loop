@@ -29,15 +29,24 @@ DEFAULT_MECHANISM_BY_CATEGORY: dict[str, str] = {
 }
 
 
-def load_traces(path: Path) -> list[dict[str, Any]]:
+def load_traces(path: Path, *, strict: bool = False) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
     for lineno, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        obj = json.loads(line)
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            if strict:
+                raise ValueError(f"trace line {lineno}: invalid JSON ({exc})") from exc
+            print(f"warning: skipping malformed trace line {lineno}: {exc}", file=sys.stderr)
+            continue
         if not isinstance(obj, dict):
-            raise ValueError(f"trace line {lineno} must be a JSON object")
+            if strict:
+                raise ValueError(f"trace line {lineno} must be a JSON object")
+            print(f"warning: skipping non-object trace line {lineno}", file=sys.stderr)
+            continue
         records.append(obj)
     return records
 

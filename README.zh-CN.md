@@ -8,21 +8,23 @@
 
 ## 从 `skill-authoring` 演进
 
-`skill-loop`（`v2.2.0`）保留完整 Git 历史，由 `Loveacup/skill-authoring`（`v6.3.2`）演进而来，收敛为更精炼、代码优先、可自检的双翼结构。旧版 `v6.3.2` 中偏文档化的冗余说明与资源已替换为紧凑的领域模块、零依赖 Python 3.9+ 校验与评测引擎，以及机器可读的因果失效图（[graph.json](graph.json)）。
+`skill-loop`（`v2.3.0`）保留完整 Git 历史，由 `Loveacup/skill-authoring`（`v6.3.2`）演进而来，收敛为更精炼、代码优先、可自检的双翼结构。旧版 `v6.3.2` 中偏文档化的冗余说明与资源已替换为紧凑的领域模块、零依赖 Python 3.9+ 校验与评测引擎，以及机器可读的因果失效图（[graph.json](graph.json)）。
 
 ## 双翼架构
 
 完整入口规范见 [SKILL.md](SKILL.md)。
 
 - **Mode A — 立（Build）**：耐久性过滤（区分短期 `model-crutch` 与长期 `compounding` 资产）、抗截断发现与同位约束（硬禁令不藏入窄标签子文档），以及基于归因隔离的经验演进（[references/authoring-and-collection.md](references/authoring-and-collection.md)、[references/experience-evolution.md](references/experience-evolution.md)）。
-- **Mode B — 破（Prune & Harden）**：基于真实失败轨迹的复盘聚类（`engine/retro.py`）、代码优先的净减法重构、带反论文幻觉门禁的执行型 AutoResearch（`engine/runner.py`、`engine/autoresearch.py`），以及因果失效图覆盖校验（[graph.json](graph.json)、[engine/graph_loop.py](engine/graph_loop.py)）。
+- **Mode B — 破（Prune & Harden）**：基于真实失败轨迹的复盘聚类（`engine/retro.py`）、代码优先的净减法重构、带强化反论文幻觉门禁的执行型 AutoResearch（`engine/runner.py`、`engine/autoresearch.py`），以及因果失效图覆盖校验（[graph.json](graph.json)、[engine/graph_loop.py](engine/graph_loop.py)）。
 
-### `v2.2.0` 新增契约
+### `v2.3.0` 新增契约与加固
 
-- **角色与多代理协作契约**（[modules/soul.md](modules/soul.md)）：宿主目录解析前导格式规范（`# 标题` + 空行 + 单句摘要 + 空行后再写注释或指令）、显式覆盖冲突的宿主默认协调者提示词、指令引用与挂载技能集合的确定性一致性校验，以及双向派发闭环（`question`/`handoff` 必须显式 `reply` 终态或阻塞并绑定原消息 ID，默认空直派白名单且直跳上限 `<=1`）。
-- **自动化路径、状态与外发告警契约**（[modules/automation.md](modules/automation.md)）：机械校验自动化引用的本地脚本/预检路径存在且可执行、保持托管 `skills/` 目录纯净（禁放未注册临时脚本或可变 `state/`），并要求独立新会话（`new`-session）定时任务声明并验证显式外发告警、工单或通知出口。
-- **记忆隔离与归档豁免契约**（[modules/memory.md](modules/memory.md)）：面向多租户的共享枢纽零常驻单一主体记忆服务绑定（仅按请求传递脱敏任务上下文），且 L2 孤儿检查显式豁免冷备快照目录与时间线 `journal/` 日志。
-- **因果图与离线测试扩展**（[graph.json](graph.json)、[engine/test_engine.py](engine/test_engine.py)）：Schema 升级至 `2.2`，新增 `rc:cross_layer_contract_drift` 与 `rc:one_way_dispatch_and_host_parser_blindness` 两个跨领域根因及对应守卫，实现 5/5 根因防护与测试全覆盖。
+- **动态跟随、过期巡检与 L1→L2 双级周收件箱**（[modules/automation.md](modules/automation.md)）：保持启动覆盖项为空并与所属代理运行时静默对账；自动检出过期 `once` / `UNTIL=` / 固定日期窗口 cron 规则；非紧急升级改用 `handoff` 汇总入单一周度 L2 待批箱（消除孤儿 `--chat new --type question` 旁聊，支持幂等 `--ensure`）。
+- **双态租户隔离包装、生命周期体检与单源寻址**（[modules/soul.md](modules/soul.md)）：共享多租户席位 `.tenant-bin/` 同时尊重 `--tenant` 与环境变量租户 ID（冲突即拒绝）；固化 N 点生命周期审计与 `plan-add`/`plan-pause` 干跑清单；跨聊寻址、禁同席套娃与 `<=1` 跳直呼白名单收敛于单一根正本。
+- **记忆结构守卫、弹性棘轮与等待队列卫生**（[modules/memory.md](modules/memory.md)）：强制标准头、事实 `YYYY-MM-DD` 日期前缀、退役架构禁用扫描、扩展临时战报正则（豁免 `<=180` 字短指针）、收紧舰队字节棘轮上限，并检出超 48h 无活跃触发器的陈旧 `waiting` 与指向已关闭事项的失效 `waitsOn`。
+- **全非二进制隐私扫描与等号参数匹配**（[modules/skill.md](modules/skill.md)、[scripts/check.py](scripts/check.py)）：便携隐私扫描改为检查全部非二进制文件（前 8 KB 不含 `b"\x00"`），不再局限于窄后缀白名单；路由静态检查同时覆盖 `--to bot:` 与 `--to=bot:`。
+- **引擎五项压测加固**（[modules/repo.md](modules/repo.md)、[engine/transcript_audit.py](engine/transcript_audit.py)）：展开 `~`（未展开 `~user` 判越界）并审计 `bash`/`sh` 命令与重定向路径；`decide_ratchet()` 拒绝 `NaN`/`Inf` 并改为严格执行模式白名单；`validate_graph()` 改用迭代三色显式栈 DFS（实测 5,000 节点链与环无栈溢出）并为 `update_node_metrics()` 加 `<graph>.lock` 排他文件锁；`retro.load_traces()` 默认带行号告警跳过畸形 JSONL（`strict=True` 抛错）。
+- **因果图与离线测试扩展**（[graph.json](graph.json)、[engine/test_engine.py](engine/test_engine.py)）：Schema 升级至 `2.3`，7/7 根因全量绑定代码守卫与回归测试。
 
 ## 快速验证（零依赖 Python 3.9+）
 
@@ -44,5 +46,5 @@ python3 engine/graph_loop.py coverage graph.json
 - **默认零网络调用**：全部校验、因果图检查与离线单元测试均仅依赖 Python 3.9+ 标准库并在本地运行。
 - **无安装器、无常驻守护进程**：本仓库仅为静态技能包与命令行工具集，不会安装钩子、改动宿主配置或启动后台服务。
 - **显式授权门禁（`push_policy=never`）**：编撰、审计与审查均不自动授权 `git push`、部署、重指或下线退役。
-- **可移植隐私边界**：对外分享前运行 `scripts/check.py --portable --standalone` 拦截宿主路径、邮箱与内网 IP；详见 [references/privacy-and-boundaries.md](references/privacy-and-boundaries.md)。
+- **可移植隐私边界**：对外分享前运行 `scripts/check.py --portable --standalone` 扫描全部非二进制文件中的宿主路径、邮箱与内网 IP；详见 [references/privacy-and-boundaries.md](references/privacy-and-boundaries.md)。
 - **开源许可**：采用 MIT 许可证，详见 [LICENSE](LICENSE)。

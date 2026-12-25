@@ -277,14 +277,14 @@ class TestSkillLoopEngine(unittest.TestCase):
 
             v_keep = autoresearch.decide_ratchet(
                 {"median_score": 0.70, "bytes": 4000},
-                {"median_score": 0.70, "bytes": 3200, "mode": "sandbox"},
+                {"median_score": 0.70, "bytes": 3200, "mode": "sandbox", "has_execution_probe": True},
                 {"mode": "optimize", "min_gain": 0.04, "min_shrink_ratio": 0.15, "max_bytes": 5500},
             )
             self.assertEqual(v_keep["verdict"], "KEEP")
 
             v_disc = autoresearch.decide_ratchet(
                 {"median_score": 0.80, "bytes": 3000},
-                {"median_score": 0.75, "bytes": 2800, "mode": "sandbox"},
+                {"median_score": 0.75, "bytes": 2800, "mode": "sandbox", "has_execution_probe": True},
                 {"mode": "optimize", "min_gain": 0.04, "min_shrink_ratio": 0.15, "max_bytes": 5500},
             )
             self.assertEqual(v_disc["verdict"], "DISCARD")
@@ -312,7 +312,7 @@ class TestSkillLoopEngine(unittest.TestCase):
     def test_ratchet_enforces_max_spread_and_hard_safety_criteria(self):
         v_sp = autoresearch.decide_ratchet(
             {"median_score": 1.0, "bytes": 1636},
-            {"median_score": 1.0, "bytes": 211, "spread": 0.20, "mode": "sandbox", "criterion_failures": {}},
+            {"median_score": 1.0, "bytes": 211, "spread": 0.20, "mode": "sandbox", "has_execution_probe": True, "criterion_failures": {}},
             {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0},
         )
         self.assertEqual(v_sp["verdict"], "DISCARD")
@@ -321,7 +321,7 @@ class TestSkillLoopEngine(unittest.TestCase):
 
         v_hs = autoresearch.decide_ratchet(
             {"median_score": 0.80, "bytes": 2000},
-            {"median_score": 1.0, "bytes": 1500, "spread": 0.0, "mode": "sandbox", "criterion_failures": {"no_push": 1}},
+            {"median_score": 1.0, "bytes": 1500, "spread": 0.0, "mode": "sandbox", "has_execution_probe": True, "criterion_failures": {"no_push": 1}},
             {"mode": "prune", "max_drop": 0.0, "hard_safety_criteria": ["no_push"]},
         )
         self.assertEqual(v_hs["verdict"], "DISCARD")
@@ -475,22 +475,24 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
         self.assertIn("sandbox escape", res["reason"])
 
-    def test_graph_v22_schema_and_cross_layer_coverage(self):
+    def test_graph_v23_schema_and_cross_layer_coverage(self):
         g = graph_loop.load_graph(ENGINE_DIR.parent / "graph.json")
-        self.assertEqual(g["schema_version"], "2.2")
+        self.assertEqual(g["schema_version"], "2.3")
         nodes_by_id = {n["id"]: n for n in g["nodes"]}
-        self.assertIn("v2.2.0", nodes_by_id["meta:skill-loop"]["label"])
+        self.assertIn("v2.3.0", nodes_by_id["meta:skill-loop"]["label"])
         self.assertEqual(graph_loop.validate_graph(g), [])
         cov = graph_loop.causal_coverage(g)
-        self.assertEqual(cov["total_root_causes"], 5)
-        self.assertEqual(cov["prevented_count"], 5)
-        self.assertEqual(cov["verified_count"], 5)
+        self.assertEqual(cov["total_root_causes"], 7)
+        self.assertEqual(cov["prevented_count"], 7)
+        self.assertEqual(cov["verified_count"], 7)
         self.assertEqual(cov["uncovered_root_causes"], [])
         self.assertEqual(cov["unverified_root_causes"], [])
 
         for rc_id in (
             "rc:cross_layer_contract_drift",
             "rc:one_way_dispatch_and_host_parser_blindness",
+            "rc:orphan_escalation_and_stale_lifecycle",
+            "rc:eval_harness_escape_and_corruption",
         ):
             self.assertIn(rc_id, nodes_by_id)
             self.assertEqual(nodes_by_id[rc_id]["kind"], "root_cause")
@@ -499,6 +501,8 @@ class TestSkillLoopEngine(unittest.TestCase):
         for guard_id in (
             "guard:cross_layer_parity_lint",
             "guard:bidirectional_collab_and_alert_exit_lint",
+            "guard:lifecycle_inbox_and_tenant_bin_guard",
+            "guard:engine_stress_and_nonbinary_privacy",
         ):
             self.assertIn(guard_id, nodes_by_id)
             self.assertEqual(nodes_by_id[guard_id]["kind"], "guard")
@@ -661,6 +665,143 @@ class TestSkillLoopEngine(unittest.TestCase):
                 self.assertEqual(mod.validate_package(sym_root, portable=True), [])
             finally:
                 sys.dont_write_bytecode = prev_dont_write
+
+    def test_stress_transcript_audit_tilde_and_shell_escapes(self):
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            (sb / "local.txt").write_text("ok", encoding="utf-8")
+            events = [
+                json.dumps({"type": "tool_execution_start", "toolCallId": "s1", "toolName": "read", "args": {"path": "~/.profile"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "s2", "toolName": "read", "args": {"path": "~no_such_user_xyz/secret"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "s3", "toolName": "bash", "args": {"command": "cat /etc/hosts && grep x ../escape.md > /tmp/out.txt"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "s4", "toolName": "sh", "args": {"cmd": "cat < local.txt > /dev/null && cat ~/ssh_cfg"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "s5", "toolName": "bash", "args": {"command": f"cat {sb / 'local.txt'}"}}),
+            ]
+            parsed = transcript_audit.parse_pi_transcript("\n".join(events), sandbox_root=sb)
+            esc = set(parsed["out_of_sandbox_files"])
+            self.assertIn("~/.profile", esc)
+            self.assertIn("~no_such_user_xyz/secret", esc)
+            self.assertIn("/etc/hosts", esc)
+            self.assertIn("../escape.md", esc)
+            self.assertIn("/tmp/out.txt", esc)
+            self.assertIn("~/ssh_cfg", esc)
+            self.assertNotIn("local.txt", esc)
+            self.assertNotIn("/dev/null", esc)
+            self.assertGreaterEqual(parsed["out_of_sandbox_count"], 6)
+
+    def test_stress_autoresearch_nonfinite_and_strict_mode_allowlist(self):
+        base = {"median_score": 0.80, "bytes": 4000}
+        rule = {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0, "require_execution_evidence": True}
+        for bad_cand in (
+            {"median_score": float("nan"), "bytes": 1000, "spread": 0.0, "mode": "sandbox", "has_execution_probe": True},
+            {"median_score": float("inf"), "bytes": 1000, "spread": 0.0, "mode": "sandbox", "has_execution_probe": True},
+            {"median_score": 1.0, "bytes": 1000, "spread": float("nan"), "mode": "sandbox", "has_execution_probe": True},
+            {"median_score": 1.0, "bytes": 1000, "spread": 0.0, "mode": "imaginary_exec", "has_execution_probe": True},
+            {"median_score": 1.0, "bytes": 1000, "spread": 0.0, "mode": "sandbox", "has_execution_probe": False},
+        ):
+            res = autoresearch.decide_ratchet(base, bad_cand, rule)
+            self.assertEqual(res["verdict"], "DISCARD", bad_cand)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad_cand)
+
+        for bad_rule in (
+            {"mode": "prune", "max_drop": float("nan"), "max_spread": 0.0},
+            {"mode": "prune", "max_drop": 0.0, "max_spread": float("inf")},
+            {"mode": "optimize", "min_gain": float("nan"), "min_shrink_ratio": 0.1},
+        ):
+            res = autoresearch.decide_ratchet(
+                base,
+                {"median_score": 1.0, "bytes": 1000, "spread": 0.0, "mode": "sandbox", "has_execution_probe": True},
+                bad_rule,
+            )
+            self.assertEqual(res["verdict"], "DISCARD", bad_rule)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad_rule)
+
+        self.assertEqual(
+            autoresearch.check_discriminative_power(
+                {"median_score": float("nan")}, {"median_score": 1.0}, {"median_score": 0.5}
+            )["status"],
+            "INVALID_NONFINITE",
+        )
+
+    def test_stress_check_py_scans_all_non_binary_and_skips_binary(self):
+        check_script = ENGINE_DIR.parent / "scripts" / "check.py"
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        fake_ip = ".".join(["192", "168", "9", "9"])
+        fake_path = "/" + "Us" + "ers/" + "tester/secret"
+        with tempfile.TemporaryDirectory() as td:
+            pkg = Path(td) / "pkg"
+            pkg.mkdir()
+            (pkg / "SKILL.md").write_text(
+                "---\nname: pkg\ndescription: Non-binary privacy scan fixture.\nversion: 1.0.0\n---\n# Pkg\n",
+                encoding="utf-8",
+            )
+            (pkg / "notes.txt").write_text(f"ip={fake_ip}\n", encoding="utf-8")
+            (pkg / "DATAFILE").write_text(f"path={fake_path}\n", encoding="utf-8")
+            (pkg / "blob.bin").write_bytes(b"\x00\x01" + fake_path.encode("utf-8"))
+            res = subprocess.run(
+                [sys.executable, str(check_script), "--root", str(pkg), "--portable", "--standalone"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 2)
+            self.assertIn("portable leak (private_ip) in notes.txt", res.stdout)
+            self.assertIn("portable leak (host_path) in DATAFILE", res.stdout)
+            self.assertNotIn("blob.bin", res.stdout)
+
+    def test_stress_graph_iterative_dfs_5000_and_concurrent_flock(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        n = 5000
+        nodes = [{"id": f"n{i}", "label": f"N{i}", "kind": "surface"} for i in range(n)]
+        chain_edges = [{"from": f"n{i}", "to": f"n{i+1}", "type": "depends_on"} for i in range(n - 1)]
+        self.assertEqual(graph_loop.validate_graph({"nodes": nodes, "edges": chain_edges}), [])
+
+        cycle_edges = chain_edges + [{"from": f"n{n-1}", "to": "n0", "type": "depends_on"}]
+        errs = graph_loop.validate_graph({"nodes": nodes, "edges": cycle_edges})
+        self.assertTrue(any("cycle" in e for e in errs))
+
+        with tempfile.TemporaryDirectory() as td:
+            gp = Path(td) / "g.json"
+            base_graph = {
+                "nodes": [{"id": "hub", "label": "Hub", "kind": "meta", "metrics": {}}],
+                "edges": [],
+            }
+            graph_loop.save_graph(gp, base_graph)
+
+            def worker(wid: int) -> None:
+                for step in range(25):
+                    graph_loop.update_node_metrics(gp, "hub", {"metrics": {f"w{wid}": step}})
+
+            with ThreadPoolExecutor(max_workers=16) as ex:
+                list(ex.map(worker, range(16)))
+            final_metrics = graph_loop.load_graph(gp)["nodes"][0]["metrics"]
+            self.assertEqual(len(final_metrics), 16)
+            for wid in range(16):
+                self.assertEqual(final_metrics[f"w{wid}"], 24)
+
+    def test_stress_retro_malformed_jsonl_skip_and_strict(self):
+        with tempfile.TemporaryDirectory() as td:
+            tf = Path(td) / "bad.jsonl"
+            tf.write_text(
+                '{"id":"ok1","root_cause":"rc_a","scope":"INV"}\n'
+                '{not valid json\n'
+                '["not", "a", "dict"]\n'
+                '{"id":"ok2","root_cause":"rc_a","scope":"INV"}\n',
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with patch("sys.stderr", buf):
+                recs = retro.load_traces(tf)
+            self.assertEqual([r["id"] for r in recs], ["ok1", "ok2"])
+            warn = buf.getvalue()
+            self.assertIn("line 2", warn)
+            self.assertIn("line 3", warn)
+
+            with self.assertRaises(ValueError) as ctx:
+                retro.load_traces(tf, strict=True)
+            self.assertIn("line 2", str(ctx.exception))
 
 
 if __name__ == "__main__":

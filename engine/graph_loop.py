@@ -3,11 +3,21 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows fallback
+    fcntl = None  # type: ignore[assignment]
+try:
+    import msvcrt
+except ImportError:  # pragma: no cover - POSIX
+    msvcrt = None  # type: ignore[assignment]
 
 VALID_EDGE_TYPES = frozenset(
     {
@@ -74,26 +84,37 @@ def validate_graph(graph: dict) -> list[str]:
         if etype == "depends_on" and src in node_ids and dst in node_ids:
             depends_adj[src].append(dst)
 
-    # 3-color DFS cycle check on depends_on subgraph ONLY.
-    # feeds_back_to (including meta self-loops) is explicitly allowed.
+    # Iterative 3-color explicit-stack DFS cycle check on depends_on subgraph ONLY.
+    # Avoids RecursionError on deep graphs; feeds_back_to cycles remain allowed.
     color: dict[str, int] = {nid: 0 for nid in node_ids}
-
-    def dfs(u: str, stack: list[str]) -> None:
-        color[u] = 1
-        stack.append(u)
-        for v in depends_adj.get(u, []):
-            if color[v] == 1:
-                cycle_start = stack.index(v)
-                cycle = " -> ".join(stack[cycle_start:] + [v])
-                errors.append(f"depends_on cycle detected: {cycle}")
-            elif color[v] == 0:
-                dfs(v, stack)
-        stack.pop()
-        color[u] = 2
-
-    for nid in sorted(node_ids):
-        if color[nid] == 0:
-            dfs(nid, [])
+    for root_id in sorted(node_ids):
+        if color[root_id] != 0:
+            continue
+        color[root_id] = 1
+        path: list[str] = [root_id]
+        path_pos: dict[str, int] = {root_id: 0}
+        frames: list[tuple[str, int]] = [(root_id, 0)]
+        while frames:
+            u, idx = frames[-1]
+            nbrs = depends_adj.get(u, [])
+            if idx < len(nbrs):
+                frames[-1] = (u, idx + 1)
+                v = nbrs[idx]
+                state = color[v]
+                if state == 1:
+                    cycle_start = path_pos[v]
+                    cycle = " -> ".join(path[cycle_start:] + [v])
+                    errors.append(f"depends_on cycle detected: {cycle}")
+                elif state == 0:
+                    color[v] = 1
+                    path_pos[v] = len(path)
+                    path.append(v)
+                    frames.append((v, 0))
+            else:
+                frames.pop()
+                path.pop()
+                path_pos.pop(u, None)
+                color[u] = 2
 
     return errors
 
@@ -186,30 +207,51 @@ def convergence_targets(graph: dict, completed_node_id: str) -> dict:
     }
 
 
+@contextmanager
+def _exclusive_file_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as fh:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        elif msvcrt is not None:  # pragma: no cover - Windows fallback
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            if fcntl is not None:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            elif msvcrt is not None:  # pragma: no cover - Windows fallback
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 def update_node_metrics(graph_path: Path, node_id: str, updates: dict) -> dict:
-    graph = load_graph(graph_path)
-    target = None
-    for n in graph.get("nodes", []):
-        if n.get("id") == node_id:
-            target = n
-            break
-    if target is None:
-        raise KeyError(f"unknown node id: {node_id}")
+    lock_path = graph_path.with_name(f"{graph_path.name}.lock")
+    with _exclusive_file_lock(lock_path):
+        graph = load_graph(graph_path)
+        target = None
+        for n in graph.get("nodes", []):
+            if n.get("id") == node_id:
+                target = n
+                break
+        if target is None:
+            raise KeyError(f"unknown node id: {node_id}")
 
-    for k, v in updates.items():
-        if k == "metrics" and isinstance(v, dict):
-            existing = target.get("metrics")
-            merged = dict(existing) if isinstance(existing, dict) else {}
-            merged.update(v)
-            target["metrics"] = merged
-        else:
-            target[k] = v
+        for k, v in updates.items():
+            if k == "metrics" and isinstance(v, dict):
+                existing = target.get("metrics")
+                merged = dict(existing) if isinstance(existing, dict) else {}
+                merged.update(v)
+                target["metrics"] = merged
+            else:
+                target[k] = v
 
-    errors = validate_graph(graph)
-    if errors:
-        raise ValueError(f"invalid graph after update: {errors}")
-    save_graph(graph_path, graph)
-    return target
+        errors = validate_graph(graph)
+        if errors:
+            raise ValueError(f"invalid graph after update: {errors}")
+        save_graph(graph_path, graph)
+        return target
 
 
 def _safe_mermaid_id(node_id: str) -> str:

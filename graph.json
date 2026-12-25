@@ -1,11 +1,11 @@
 {
-  "schema_version": "2.2",
+  "schema_version": "2.3",
   "name": "skill-loop-causal-graph",
   "description": "Portable Causal Failure Graph + Feedback Loop schema linking real failure modes, shared root causes, executable guards, regression tests, and pruned agent prose surfaces.",
   "nodes": [
     {
       "id": "meta:skill-loop",
-      "label": "skill-loop Kernel (v2.2.0)",
+      "label": "skill-loop Kernel (v2.3.0)",
       "kind": "meta"
     },
     {
@@ -64,6 +64,18 @@
       "scope": "INV"
     },
     {
+      "id": "rc:orphan_escalation_and_stale_lifecycle",
+      "label": "Orphan side-chat escalations, stale waits/expired schedules, or multi-tenant wrapper/memory drift",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:eval_harness_escape_and_corruption",
+      "label": "Shell/tilde sandbox escapes, non-finite/mode-spoofed promotions, narrow privacy scans, or unlocked/recursive graph failures",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
       "id": "guard:live_cutover_probe",
       "label": "Live Post-Cutover Probe (daemon + signature + port + same-volume)",
       "kind": "guard"
@@ -86,6 +98,16 @@
     {
       "id": "guard:bidirectional_collab_and_alert_exit_lint",
       "label": "Bidirectional Dispatch Closure, Host Preamble & Fresh-Session Outbound Alert Exit Lint",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:lifecycle_inbox_and_tenant_bin_guard",
+      "label": "Two-Tier Weekly Inbox, Dynamic Agent Parity, Expiry/Wait Hygiene & Dual-Mode Tenant Wrapper Guard",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:engine_stress_and_nonbinary_privacy",
+      "label": "Shell/Tilde Escape Audit, Finite/Allowlist Ratchet, Iterative DFS + File Lock, Tolerant JSONL & Non-Binary Privacy Scan",
       "kind": "guard"
     },
     {
@@ -280,6 +302,60 @@
       "to": "rc:one_way_dispatch_and_host_parser_blindness",
       "type": "verified_by",
       "reason": "Contract tests verify v2.2 graph coverage and collaboration/exit guard bindings."
+    },
+    {
+      "from": "surface:automations",
+      "to": "rc:orphan_escalation_and_stale_lifecycle",
+      "type": "caused_by",
+      "reason": "Orphan --chat new escalations, expired one-shot/window schedules, and pinned runtimes decay unattended."
+    },
+    {
+      "from": "surface:memory",
+      "to": "rc:orphan_escalation_and_stale_lifecycle",
+      "type": "caused_by",
+      "reason": "Missing headers/dates, retired architecture claims, and unawakened stale waiting items silently rot."
+    },
+    {
+      "from": "surface:instructions",
+      "to": "rc:orphan_escalation_and_stale_lifecycle",
+      "type": "caused_by",
+      "reason": "Shared multi-tenant hubs drift without executable wrapper shims and N-point lifecycle audits."
+    },
+    {
+      "from": "meta:skill-loop",
+      "to": "rc:eval_harness_escape_and_corruption",
+      "type": "caused_by",
+      "reason": "Evaluation engines can suffer shell/tilde escapes, NaN/mode spoofing, recursion crashes, and concurrent write loss."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:eval_harness_escape_and_corruption",
+      "type": "caused_by",
+      "reason": "Extension-limited privacy scans miss leaks in plain text, CSV, TOML, or extensionless files."
+    },
+    {
+      "from": "guard:lifecycle_inbox_and_tenant_bin_guard",
+      "to": "rc:orphan_escalation_and_stale_lifecycle",
+      "type": "prevented_by",
+      "reason": "Enforces L1->L2 inbox handoffs, dynamic agent parity, expiry/wait checks, memory schema guards, and tenant-bin wrappers."
+    },
+    {
+      "from": "guard:engine_stress_and_nonbinary_privacy",
+      "to": "rc:eval_harness_escape_and_corruption",
+      "type": "prevented_by",
+      "reason": "Hardens transcript auditing, finite/allowlist ratchets, iterative DFS + file locking, tolerant JSONL, and all-text privacy scans."
+    },
+    {
+      "from": "test:engine_and_guards",
+      "to": "rc:orphan_escalation_and_stale_lifecycle",
+      "type": "verified_by",
+      "reason": "Dual-Python unit tests verify lifecycle, inbox, expiry, stale-wait, memory schema, and tenant-bin guards."
+    },
+    {
+      "from": "test:engine_and_guards",
+      "to": "rc:eval_harness_escape_and_corruption",
+      "type": "verified_by",
+      "reason": "Stress unit tests cover shell/tilde escapes, NaN/mode spoofing, non-binary leaks, 5000-node DAGs, 16-thread updates, and malformed JSONL."
     }
   ]
 }

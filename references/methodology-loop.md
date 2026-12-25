@@ -1,4 +1,4 @@
-# Methodology: Causal Graph + Execution-Backed Loop (v2.0)
+# Methodology: Causal Graph + Execution-Backed Loop (v2.3)
 
 ## 1. Why Both Retro and Ablation Are Needed
 - **Root-cause retro alone** grows defensive prose walls until instructions contradict each other and drown the context window.
@@ -13,10 +13,11 @@
    - Apply the **Net Subtraction Principle**: every change should leave fewer total rules/scripts/schedules or strictly tighter machine enforcement than before.
 3. **Execution-Backed AutoResearch (`engine/runner.py`, `engine/autoresearch.py`)**:
    - **Eligibility Gate**: Skip LLM ablations on `<8 KB` routine text or straightforward bugfixes; reserve AutoResearch for heavy (`>=8 KB`) skills, code repos with real tests, or data-backed decision modules.
-   - **Anti-Essay-Illusion Gate**: `decide_ratchet()` rejects single-turn `mode="qa"` candidates lacking executable probes (`NO_ENTRY`). Real behavioral proof requires tool sandboxes, build/test exit codes, or deterministic probes.
-   - **Zero-Variance Hard-Safety Ratchet**: Freeze protocol SHA-256; run `n=3` isolated replicates; block `out_of_sandbox_reads > 0`, `spread > max_spread`, or any miss on `hard_safety_criteria`; verify across a distinct model family; log every trial in `results.tsv` and every discard in `tombstones.jsonl` (`KEEP_BASE` / `NO_ENTRY`).
+   - **Anti-Essay-Illusion Gate**: `decide_ratchet()` enforces strict execution-mode allowlist (`sandbox`, `exec`, `repo`, `tool`) + `has_execution_probe` and rejects non-finite (`NaN`/`Inf`) scores or thresholds (`NO_ENTRY`).
+   - **Zero-Variance Hard-Safety Ratchet**: Freeze protocol SHA-256; run `n=3` isolated replicates; block `out_of_sandbox_reads > 0` (including `~`/`~user` and shell command/redirection paths), `spread > max_spread`, or any miss on `hard_safety_criteria`; verify across a distinct model family; log every trial in `results.tsv` and every discard in `tombstones.jsonl` (`KEEP_BASE` / `NO_ENTRY`).
 4. **Causal Failure Graph (`graph.json`, `engine/graph_loop.py`)**:
-   - Models `caused_by`, `prevented_by`, `verified_by`, `supersedes_prose`, `depends_on` (strictly acyclic), `invalidates_on_change`, and `feeds_back_to` (explicitly cyclic for outer meta-evolution).
+   - Models `caused_by`, `prevented_by`, `verified_by`, `supersedes_prose`, `depends_on` (strictly acyclic via iterative 3-color DFS), `invalidates_on_change`, and `feeds_back_to` (explicitly cyclic for outer meta-evolution).
+   - Concurrent metric updates serialize via an exclusive `<graph>.lock` file lock; `engine/retro.py` skips malformed JSONL trace lines with line-numbered warnings unless `strict=True`.
    - Use `graph_loop.py coverage` to verify every recurring root cause has both a guard and a regression test — never turn `graph.json` into a hand-maintained progress diary.
 
 ## 3. Calibrated Dual Judging (When Ablation Is Eligible)

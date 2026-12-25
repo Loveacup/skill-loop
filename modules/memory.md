@@ -18,3 +18,8 @@ Applies to persistent agent memory (`MEMORY.md`, topic archives, semantic memory
 - **Code guards beat prose redlines**: Explicit "always pass collection X" prose fails silently under routine load; enforce collection allowlists in code.
 - **Keep platform-specific memory CLI syntax once in the host entrypoint**: Agents cannot guess proprietary memory-removal commands from a bare header; document once at the root rather than duplicating across agents.
 - **Verify cleanup mechanically**: After an agent compacts its own memory, run the duplicate, broken-pointer, and byte-budget linter to catch missed deletions.
+
+## 3. Structural Guards, Elastic Ratchets & Wait-Queue Hygiene (v2.3)
+- **Strict L1 schema & retired-architecture checks**: Enforce standard header lines, leading `YYYY-MM-DD` dates on every bullet fact, expanded ephemeral-report regexes (with short `<=180`-char pointer exemptions pointing to L2 topic notes), and active-ban scans catching claims that reference retired single-store architectures.
+- **Elastic fleet ratchets**: Pair per-role character/fact/line budgets with tightening fleet-wide byte ceilings across instructions, memory, and automation prompts so regressions surface immediately as byte creep.
+- **Stale wait-queue & dead-dependency checks**: Flag `waiting` work items idle beyond `48h` with neither an active worker dispatch nor a linked enabled trigger automation, and hard-fail dependency references (`waitsOn`) targeting already closed (`done` / `canceled`) items.

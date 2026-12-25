@@ -8,21 +8,23 @@ Repository: [https://github.com/Loveacup/skill-loop](https://github.com/Loveacup
 
 ## Evolution from `skill-authoring`
 
-`skill-loop` (`v2.2.0`) evolves from `Loveacup/skill-authoring` (`v6.3.2`) into a leaner, code-first, self-verifying dual-wing package with full Git history preserved. Obsolete prose-only guides and assets from `v6.3.2` were replaced by compact surface modules, a zero-dependency Python 3.9+ validation/evaluation engine, and a machine-readable causal failure graph ([graph.json](graph.json)).
+`skill-loop` (`v2.3.0`) evolves from `Loveacup/skill-authoring` (`v6.3.2`) into a leaner, code-first, self-verifying dual-wing package with full Git history preserved. Obsolete prose-only guides and assets from `v6.3.2` were replaced by compact surface modules, a zero-dependency Python 3.9+ validation/evaluation engine, and a machine-readable causal failure graph ([graph.json](graph.json)).
 
 ## Dual-Wing Architecture
 
 See [SKILL.md](SKILL.md) for the entrypoint specification.
 
 - **Mode A — Build (立)**: Durability filter (`model-crutch` vs `compounding`), truncation-surviving discovery and co-located prohibitions, and attribution-backed experience evolution ([references/authoring-and-collection.md](references/authoring-and-collection.md), [references/experience-evolution.md](references/experience-evolution.md)).
-- **Mode B — Prune & Harden (破)**: Failure-trace retro clustering (`engine/retro.py`), code-first net subtraction, execution-backed AutoResearch with anti-essay-illusion gates (`engine/runner.py`, `engine/autoresearch.py`), and causal failure graph coverage ([graph.json](graph.json), [engine/graph_loop.py](engine/graph_loop.py)).
+- **Mode B — Prune & Harden (破)**: Failure-trace retro clustering (`engine/retro.py`), code-first net subtraction, execution-backed AutoResearch with hardened anti-essay-illusion gates (`engine/runner.py`, `engine/autoresearch.py`), and causal failure graph coverage ([graph.json](graph.json), [engine/graph_loop.py](engine/graph_loop.py)).
 
-### What's New in `v2.2.0`
+### What's New in `v2.3.0`
 
-- **Role & multi-agent collaboration contracts** ([modules/soul.md](modules/soul.md)): Host catalog-parser preamble format, explicit overrides for conflicting default coordinator prompts, deterministic instruction-to-mounted-skills parity checks, and bidirectional dispatch closure (`<=1` direct hop hub-and-spoke convergence).
-- **Automation path, state & outbound alert contracts** ([modules/automation.md](modules/automation.md)): Executable local script/precheck verification, pure managed `skills/` trees (no ad-hoc scripts or mutable `state/` inside managed directories), and mandatory outbound alert/ticket exits for fresh-session recurring automations.
-- **Memory tenant & archive contracts** ([modules/memory.md](modules/memory.md)): Zero resident single-subject memory bindings on shared multi-tenant hubs, plus explicit L2 orphan exemptions for cold-backup snapshots and chronological `journal/` logs.
-- **Expanded causal graph & tests** ([graph.json](graph.json), [engine/test_engine.py](engine/test_engine.py)): Schema `2.2` adds `rc:cross_layer_contract_drift` and `rc:one_way_dispatch_and_host_parser_blindness` paired with dedicated guards and verified 5/5 root-cause coverage.
+- **Dynamic agent-following, schedule expiry & L1→L2 weekly inbox routing** ([modules/automation.md](modules/automation.md)): Keep launch overrides empty with silent owning-agent parity checks, detect expired `once` / `UNTIL=` / fixed-window cron schedules, and funnel non-urgent escalations into a weekly L2 approvals inbox via `handoff` instead of orphan `--chat new --type question` side-chats (with idempotent `--ensure`).
+- **Dual-mode tenant wrappers, lifecycle audits & single-source addressing** ([modules/soul.md](modules/soul.md)): Enforce `.tenant-bin/` wrapper isolation on both `--tenant` and environment tenant IDs, codify N-point bot lifecycle audits (`audit`, `show`, `plan-add`, `plan-pause`), and keep cross-chat addressing, same-agent nesting bans, and `<=1`-hop allowlists in one authoritative root constitution.
+- **Memory schema guards, elastic ratchets & wait-queue hygiene** ([modules/memory.md](modules/memory.md)): Enforce standard headers, leading `YYYY-MM-DD` dates, retired-architecture bans, expanded ephemeral-report regexes (with `<=180`-char pointer exemptions), tightening fleet byte ratchets, and detection of stale `waiting` items (>48h without active trigger) and dead `waitsOn` dependencies.
+- **Full non-binary privacy scanning & CLI equals-form lints** ([modules/skill.md](modules/skill.md), [scripts/check.py](scripts/check.py)): Scan EVERY non-binary file (`b"\x00"`-free) instead of a narrow extension allowlist, and match `--to=bot:` alongside `--to bot:`.
+- **Engine stress-hardening** ([modules/repo.md](modules/repo.md), [engine/](engine/transcript_audit.py)): Expand `~`/`~user` and parse `bash`/`sh` commands and redirections for sandbox escapes; reject `NaN`/`Inf` scores and non-allowlist execution modes in `decide_ratchet()`; switch `validate_graph()` to iterative 3-color explicit-stack DFS (tested on 5,000-node chains/cycles) with exclusive `<graph>.lock` file locking on `update_node_metrics()`; skip malformed JSONL trace lines with line-numbered warnings by default (`strict=True` raises).
+- **Expanded causal graph & tests** ([graph.json](graph.json), [engine/test_engine.py](engine/test_engine.py)): Schema `2.3` tracks 7/7 root causes fully covered by executable guards and regression tests.
 
 ## Quick Verification (Zero-Dependency Python 3.9+)
 
@@ -44,5 +46,5 @@ python3 engine/graph_loop.py coverage graph.json
 - **Zero network calls by default**: All validation, graph checks, and offline unit tests run locally using the Python 3.9+ standard library only.
 - **No installer or background daemon**: This repository is a static skill and CLI toolkit; it does not install hooks, modify host configs, or run resident services.
 - **Named-action gate (`push_policy=never`)**: Authoring, auditing, or reviewing never authorizes `git push`, deployment, repointing, or retirement.
-- **Portable privacy boundary**: Run `scripts/check.py --portable --standalone` before sharing to block host paths, email addresses, and private IPs; see [references/privacy-and-boundaries.md](references/privacy-and-boundaries.md).
+- **Portable privacy boundary**: Run `scripts/check.py --portable --standalone` before sharing to scan all non-binary files for host paths, email addresses, and private IPs; see [references/privacy-and-boundaries.md](references/privacy-and-boundaries.md).
 - **License**: Released under the MIT License — see [LICENSE](LICENSE).

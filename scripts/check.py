@@ -166,7 +166,7 @@ def validate_package(
         for g_err in graph_loop.validate_graph(g):
             errors.append(f"graph.json: {g_err}")
 
-    # Portable privacy check
+    # Portable privacy check across ALL non-binary files
     if portable:
         for p in sorted(target.rglob("*")):
             rel = p.relative_to(target)
@@ -174,9 +174,10 @@ def validate_package(
                 continue
             if not _is_within(p.resolve(), target):
                 continue
-            if p.suffix.lower() not in (".md", ".py", ".json", ".yaml", ".yml", ".sh", ".ts", ".js"):
+            raw_bytes = p.read_bytes()
+            if b"\x00" in raw_bytes[:8192]:
                 continue
-            content = p.read_text(encoding="utf-8", errors="replace")
+            content = raw_bytes.decode("utf-8", errors="replace")
             if PRIVATE_PATH_RE.search(content):
                 errors.append(f"portable leak (host_path) in {rel.as_posix()}")
             if PRIVATE_EMAIL_RE.search(content):

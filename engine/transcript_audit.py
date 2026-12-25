@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 
 ERROR_PATTERNS = (
     re.compile(r"\bHTTP\s*(?:Error\s*)?(403|429)\b", re.IGNORECASE),
@@ -21,21 +22,64 @@ COND_RE = re.compile(r"\b(?:Condition|Arm|Variant)\s+[ABC0-3]\b", re.IGNORECASE)
 BRANCH_RE = re.compile(r"\b(?:branch|ref)[:=]\s*[A-Za-z0-9._/\-]+\b", re.IGNORECASE)
 
 
+SHELL_TOOL_NAMES = frozenset({"bash", "sh", "shell", "exec"})
+SAFE_DEV_PATHS = frozenset({"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"})
+URL_PREFIX_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://")
+REDIR_PATH_RE = re.compile(r"(?:>>?|<)\s*([^\s;&|<>'\"]+|'[^']*'|\"[^\"]*\")")
+
+
 def _classify_path(raw_path: str, sandbox_root: Path | None) -> tuple[str, bool]:
     """Return (normalized_path, is_out_of_sandbox)."""
     if not raw_path:
         return "", False
     candidate = raw_path.strip()
+    if not candidate:
+        return "", False
+    expanded = os.path.expanduser(candidate)
     if sandbox_root is not None:
+        if candidate.startswith("~") and expanded.startswith("~"):
+            return candidate.replace("\\", "/"), True
         root_resolved = sandbox_root.resolve()
-        p = Path(candidate)
+        p = Path(expanded)
         try:
             full = p.resolve() if p.is_absolute() else (root_resolved / p).resolve()
             rel = full.relative_to(root_resolved)
             return rel.as_posix(), False
-        except ValueError:
+        except (ValueError, OSError, RuntimeError):
             return candidate.replace("\\", "/"), True
-    return os.path.normpath(candidate).replace("\\", "/"), False
+    return os.path.normpath(expanded).replace("\\", "/"), False
+
+
+def _extract_shell_path_candidates(command: str) -> list[str]:
+    """Extract path-like tokens (including redirections) from shell command strings."""
+    if not command:
+        return []
+    raw_tokens: list[str] = []
+    try:
+        raw_tokens.extend(shlex.split(command, posix=True))
+    except ValueError:
+        raw_tokens.extend(command.split())
+    for m in REDIR_PATH_RE.findall(command):
+        raw_tokens.append(m.strip("'\""))
+
+    candidates: list[str] = []
+    for tok in raw_tokens:
+        cleaned = tok.strip("`'\"(),;")
+        if not cleaned:
+            continue
+        # Handle glued redirections such as </etc/passwd or >/tmp/out.
+        cleaned = re.sub(r"^(?:\d*>>?|\d*<)", "", cleaned)
+        if cleaned.startswith("--") and "=" in cleaned:
+            cleaned = cleaned.split("=", 1)[1].strip("'\"")
+        elif "=" in cleaned and not cleaned.startswith(("/", "~", ".")):
+            rhs = cleaned.split("=", 1)[1].strip("'\"")
+            if rhs.startswith(("/", "~", "../")):
+                cleaned = rhs
+        if not cleaned or URL_PREFIX_RE.match(cleaned) or cleaned in SAFE_DEV_PATHS:
+            continue
+        if cleaned == "~" or cleaned.startswith(("/", "~/", "../")) or re.match(r"^~[A-Za-z0-9._-]+(?:/|$)", cleaned) or "/../" in cleaned:
+            candidates.append(cleaned)
+    return candidates
 
 
 def _normalize_path(raw_path: str, sandbox_root: Path | None) -> str:
@@ -149,6 +193,14 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
                     pat = str(args.get("pattern") or "")
                     if pat:
                         search_targets.append(f"{tname}:{pat}")
+            elif tname.lower() in SHELL_TOOL_NAMES:
+                shell_cmd = str(args.get("command") or args.get("cmd") or "")
+                for cand in _extract_shell_path_candidates(shell_cmd):
+                    norm, escaped = _classify_path(cand, sandbox_root)
+                    if norm:
+                        search_targets.append(f"{tname}:{norm}")
+                        if escaped:
+                            out_of_sandbox_files.add(norm)
         elif ev_type == "tool_execution_end":
             cid = str(ev.get("toolCallId") or "")
             is_err = bool(ev.get("isError"))

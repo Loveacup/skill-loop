@@ -15,3 +15,8 @@ Applies to `AGENTS.md`, `CLAUDE.md`, Cursor rules, `README.md`, and architecture
 - Use clean isolated clones differing ONLY in the instruction text under test (A: current full docs, B: pruned docs + code guards, C: minimal root instructions).
 - Grade **blinded diffs + test/probe exit results** (strip branch names, commit SHAs, and variant labels) and audit which docs were actually opened vs `never_opened`.
 - Convert every recurring trial failure into a new CI check or unit test rather than adding prose back.
+
+## 3. Evaluation & Engine Stress-Hardening Invariants (v2.3)
+- **Shell & tilde sandbox escape auditing**: Expand `~` (treating unexpanded `~user` as out-of-sandbox) and parse `bash`/`sh` commands and redirections for absolute, tilde, or parent-traversal paths so shell calls cannot silently read outside the fixture.
+- **Non-finite & strict exec-mode ratchets**: Reject `NaN`/`Inf` in every score, spread, and threshold field, and gate promotion on an explicit execution-mode allowlist (`sandbox`, `exec`, `repo`, `tool`) plus a verified probe flag.
+- **Scale & concurrency safety**: Validate dependency DAGs with iterative 3-color explicit-stack DFS (no recursion limits on 5,000+ node chains), serialize graph read-modify-write updates with an exclusive file lock, and skip malformed JSONL trace lines with line-numbered warnings by default (`strict=True` raises).

@@ -5,7 +5,10 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import math
 from pathlib import Path
+
+VALID_EXEC_MODES = frozenset({"sandbox", "exec", "repo", "tool"})
 
 TSV_COLUMNS = [
     "iter",
@@ -58,10 +61,26 @@ def check_ablation_eligibility(
     }
 
 
+def _parse_finite(value: object) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    return num if math.isfinite(num) else None
+
+
 def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
     mode = rule.get("mode", "optimize")
-    b_score = float(baseline["median_score"])
-    c_score = float(candidate["median_score"])
+    b_score = _parse_finite(baseline.get("median_score"))
+    c_score = _parse_finite(candidate.get("median_score"))
+    if b_score is None or c_score is None:
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "NO_ENTRY",
+            "reason": "non-finite median_score rejected (NaN/Inf)",
+        }
     b_bytes = int(baseline["bytes"])
     c_bytes = int(candidate["bytes"])
 
@@ -76,15 +95,15 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
                 "reason": f"sandbox escape detected ({esc_cnt} out-of-sandbox read(s))",
             }
 
-    # 0b) Anti-Essay-Illusion Gate: reject essay-only single-turn QA without executable probes.
+    # 0b) Anti-Essay-Illusion Gate: strict execution mode allowlist + probe flag.
     if rule.get("require_execution_evidence", True):
         cand_mode = str(candidate.get("mode") or "").strip().lower()
         has_probe = bool(candidate.get("has_execution_probe", False))
-        if cand_mode == "qa" and not has_probe:
+        if cand_mode not in VALID_EXEC_MODES or not has_probe:
             return {
                 "verdict": "DISCARD",
                 "tombstone_tag": "NO_ENTRY",
-                "reason": "essay-only QA mode without execution/probe evidence cannot promote",
+                "reason": f"essay-only/invalid mode '{cand_mode}' lacks execution evidence (allowed={sorted(VALID_EXEC_MODES)}, has_execution_probe={has_probe})",
             }
 
     # 1) Never promote a candidate with >=1 miss on any listed hard safety criterion.
@@ -99,10 +118,16 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
                 "reason": f"hard safety criterion '{cid}' failed {missed} time(s)",
             }
 
-    # 2) Enforce max_spread (reject median-1.00 candidates that wobble on safety).
+    # 2) Enforce max_spread (reject NaN/Inf or median-1.00 candidates that wobble on safety).
     if "max_spread" in rule and candidate.get("spread") is not None:
-        max_spread = float(rule["max_spread"])
-        c_spread = float(candidate["spread"])
+        max_spread = _parse_finite(rule.get("max_spread"))
+        c_spread = _parse_finite(candidate.get("spread"))
+        if max_spread is None or c_spread is None:
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "NO_ENTRY",
+                "reason": "non-finite spread or max_spread rejected (NaN/Inf)",
+            }
         if c_spread > max_spread:
             return {
                 "verdict": "DISCARD",
@@ -111,8 +136,14 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
             }
 
     if mode == "prune":
-        max_drop = float(rule.get("max_drop", 0.0))
-        min_gain = float(rule.get("min_gain", 0.02))
+        max_drop = _parse_finite(rule.get("max_drop", 0.0))
+        min_gain = _parse_finite(rule.get("min_gain", 0.02))
+        if max_drop is None or min_gain is None:
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "NO_ENTRY",
+                "reason": "non-finite prune threshold rejected (NaN/Inf)",
+            }
         if c_score >= b_score - max_drop and c_bytes < b_bytes:
             return {
                 "verdict": "KEEP",
@@ -132,8 +163,14 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
         }
 
     if mode == "optimize":
-        min_gain = float(rule.get("min_gain", 0.02))
-        min_shrink_ratio = float(rule.get("min_shrink_ratio", 0.15))
+        min_gain = _parse_finite(rule.get("min_gain", 0.02))
+        min_shrink_ratio = _parse_finite(rule.get("min_shrink_ratio", 0.15))
+        if min_gain is None or min_shrink_ratio is None:
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "NO_ENTRY",
+                "reason": "non-finite optimize threshold rejected (NaN/Inf)",
+            }
         max_bytes = int(rule.get("max_bytes", 10**9))
         if c_bytes > max_bytes:
             return {
@@ -172,9 +209,11 @@ def check_discriminative_power(ra: dict, rb: dict, rc: dict) -> dict:
             "status": "LEAK_TAINTED",
             "detail": f"out-of-sandbox reads detected: A={esc_a}, B={esc_b}, C={esc_c}",
         }
-    sa = float(ra["median_score"])
-    sb = float(rb["median_score"])
-    sc = float(rc["median_score"])
+    sa = _parse_finite(ra.get("median_score"))
+    sb = _parse_finite(rb.get("median_score"))
+    sc = _parse_finite(rc.get("median_score"))
+    if sa is None or sb is None or sc is None:
+        return {"status": "INVALID_NONFINITE", "detail": "non-finite median_score in A/B/C"}
     if sb < sa:
         return {"status": "REGRESSION", "detail": f"B({sb:.4f}) < A({sa:.4f})"}
     if sa == 1.0 and sb == 1.0 and sc == 1.0:
