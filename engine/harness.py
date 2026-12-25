@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Isolated agent trial runner supporting tool sandbox mode and blinded QA judging.
+
+100% portable: allowed models, optional runtime extension path, and per-model flags are
+loaded from arguments, env vars, or <HOME>/.config/skill-loop/config.json.
+"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import os
+from pathlib import Path
+import shutil
+import statistics
+import subprocess
+import tempfile
+import time
+
+from decision_judge import AuthorizedModelError, load_local_config
+from transcript_audit import audit_file_usage, detect_error_signals, parse_pi_transcript
+
+DEFAULT_ALLOWED_MODELS: frozenset[str] = frozenset(
+    {
+        "model/primary-a",
+        "model/cross-b",
+        "model/local-c",
+    }
+)
+
+DOC_SUFFIXES = frozenset({".md", ".txt", ".json", ".py", ".yaml", ".yml", ".toml"})
+
+
+def get_allowed_models(config_path: Path | None = None) -> frozenset[str]:
+    env_raw = os.environ.get("SKILL_LOOP_ALLOWED_MODELS")
+    if env_raw:
+        return frozenset(x.strip() for x in env_raw.split(",") if x.strip())
+    cfg = load_local_config(config_path)
+    if isinstance(cfg.get("allowed_models"), list) and cfg["allowed_models"]:
+        return frozenset(str(x) for x in cfg["allowed_models"])
+    return DEFAULT_ALLOWED_MODELS
+
+
+def _get_thinking_low_models(config_path: Path | None = None) -> frozenset[str]:
+    env_raw = os.environ.get("SKILL_LOOP_THINKING_LOW_MODELS")
+    if env_raw:
+        return frozenset(x.strip() for x in env_raw.split(",") if x.strip())
+    cfg = load_local_config(config_path)
+    if isinstance(cfg.get("thinking_low_models"), list):
+        return frozenset(str(x) for x in cfg["thinking_low_models"])
+    return frozenset()
+
+
+def _get_pi_extension(config_path: Path | None = None) -> str | None:
+    env_ext = os.environ.get("SKILL_LOOP_PI_EXTENSION", "").strip()
+    if env_ext:
+        return env_ext
+    cfg = load_local_config(config_path)
+    cfg_ext = str(cfg.get("pi_extension") or "").strip()
+    if cfg_ext:
+        return str(Path(cfg_ext).expanduser())
+    return None
+
+
+def _build_pi_cmd(
+    *,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    mode: str,
+    tools: str,
+    allowed_models: frozenset[str] | None = None,
+    thinking_low_models: frozenset[str] | None = None,
+    pi_extension: str | None = None,
+) -> list[str]:
+    allow = allowed_models if allowed_models is not None else get_allowed_models()
+    if model not in allow:
+        raise AuthorizedModelError(
+            f"model '{model}' is not in authorized allowlist: {sorted(allow)}"
+        )
+    cmd = [
+        "pi",
+        "-p",
+        "--mode",
+        "json",
+        "--no-session",
+        "--no-extensions",
+        "--no-skills",
+        "--no-prompt-templates",
+        "--no-themes",
+        "--no-context-files",
+        "--no-mcp",
+    ]
+    ext = pi_extension if pi_extension is not None else _get_pi_extension()
+    if ext:
+        cmd.extend(["-e", ext])
+    cmd.extend(["--model", model])
+    low_set = thinking_low_models if thinking_low_models is not None else _get_thinking_low_models()
+    if model in low_set:
+        cmd.extend(["--thinking", "low"])
+    if mode == "qa":
+        cmd.append("--no-tools")
+    elif mode == "sandbox":
+        cmd.extend(["--tools", tools])
+    else:
+        raise ValueError(f"unsupported mode: {mode}")
+    cmd.extend(["--system-prompt", system_prompt, user_prompt])
+    return cmd
+
+
+def _collect_doc_files(root: Path) -> list[str]:
+    files: list[str] = []
+    for p in sorted(root.rglob("*")):
+        if p.is_file() and p.suffix.lower() in DOC_SUFFIXES:
+            files.append(p.relative_to(root).as_posix())
+    return files
+
+
+def run_pi_trial(
+    *,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    mode: str = "sandbox",
+    fixture_dir: Path | None = None,
+    injected_in_prompt: list[str] | None = None,
+    tools: str = "read,ls,find,grep",
+    timeout: int = 120,
+    allowed_models: frozenset[str] | None = None,
+    thinking_low_models: frozenset[str] | None = None,
+    pi_extension: str | None = None,
+    subprocess_runner=subprocess.run,
+) -> dict:
+    cmd = _build_pi_cmd(
+        model=model,
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        mode=mode,
+        tools=tools,
+        allowed_models=allowed_models,
+        thinking_low_models=thinking_low_models,
+        pi_extension=pi_extension,
+    )
+    if mode == "sandbox" and fixture_dir is None:
+        raise ValueError("fixture_dir is required in sandbox mode")
+
+    t0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="skill-loop-run-") as td:
+        sandbox_root = Path(td)
+        all_doc_files: list[str] = []
+        if mode == "sandbox" and fixture_dir is not None:
+            shutil.copytree(fixture_dir, sandbox_root, dirs_exist_ok=True)
+            all_doc_files = _collect_doc_files(sandbox_root)
+
+        proc = subprocess_runner(
+            cmd,
+            cwd=str(sandbox_root),
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        elapsed_s = round(time.monotonic() - t0, 2)
+
+        parsed = parse_pi_transcript(proc.stdout or "", sandbox_root=sandbox_root)
+        stderr_signals = detect_error_signals(proc.stderr or "")
+        all_err_signals = sorted(set(parsed["error_signals"]) | set(stderr_signals))
+        if all_err_signals:
+            raise AuthorizedModelError(
+                f"fail-closed error signal from {model}: {all_err_signals}"
+            )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"pi exited {proc.returncode} for {model}: {(proc.stderr or '')[:300]}"
+            )
+
+        file_audit = audit_file_usage(
+            all_doc_files=all_doc_files,
+            opened_files=parsed["opened_files"],
+            injected_in_prompt=injected_in_prompt,
+        )
+
+    return {
+        "model": model,
+        "mode": mode,
+        "elapsed_s": elapsed_s,
+        "final_text": parsed["final_text"],
+        "assistant_turns": parsed["assistant_turns"],
+        "usage": parsed["usage"],
+        "tool_calls": parsed["tool_calls"],
+        "opened_files": parsed["opened_files"],
+        "out_of_sandbox_files": parsed["out_of_sandbox_files"],
+        "out_of_sandbox_count": parsed["out_of_sandbox_count"],
+        "search_targets": parsed["search_targets"],
+        "file_audit": file_audit,
+        "stderr_bytes": len((proc.stderr or "").encode("utf-8")),
+    }
+
+
+def run_replicates(
+    *,
+    model: str,
+    system_prompt: str,
+    user_prompt: str,
+    n: int = 3,
+    mode: str = "sandbox",
+    fixture_dir: Path | None = None,
+    injected_in_prompt: list[str] | None = None,
+    tools: str = "read,ls,find,grep",
+    timeout: int = 120,
+    max_workers: int = 3,
+    allowed_models: frozenset[str] | None = None,
+    scorer=None,
+) -> dict:
+    """Run n isolated replicates on ONE primary target model and aggregate metrics."""
+    allow = allowed_models if allowed_models is not None else get_allowed_models()
+    if model not in allow:
+        raise AuthorizedModelError(
+            f"model '{model}' is not in authorized allowlist: {sorted(allow)}"
+        )
+
+    def _one(idx: int) -> dict:
+        trial = run_pi_trial(
+            model=model,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            mode=mode,
+            fixture_dir=fixture_dir,
+            injected_in_prompt=injected_in_prompt,
+            tools=tools,
+            timeout=timeout,
+            allowed_models=allow,
+        )
+        trial["replicate"] = idx
+        if scorer is not None:
+            scored = scorer(trial)
+            trial["scored"] = scored
+            trial["score"] = float(scored["score"])
+        return trial
+
+    trials: list[dict] = []
+    with ThreadPoolExecutor(max_workers=min(max_workers, max(1, n))) as ex:
+        futs = [ex.submit(_one, i) for i in range(1, n + 1)]
+        for fut in as_completed(futs):
+            trials.append(fut.result())
+    trials.sort(key=lambda t: t["replicate"])
+
+    scores = [t["score"] for t in trials if "score" in t]
+    input_toks = [t["usage"]["input"] for t in trials]
+    total_toks = [t["usage"]["totalTokens"] for t in trials]
+
+    opened_counts: dict[str, int] = {}
+    all_docs: set[str] = set()
+    for t in trials:
+        fa = t.get("file_audit") or {}
+        for f in fa.get("opened_via_tools", []):
+            opened_counts[f] = opened_counts.get(f, 0) + 1
+            all_docs.add(f)
+        for f in fa.get("never_opened", []):
+            all_docs.add(f)
+    always_never_opened = sorted(d for d in all_docs if opened_counts.get(d, 0) == 0)
+
+    return {
+        "model": model,
+        "replicates": n,
+        "trials": trials,
+        "median_score": round(statistics.median(scores), 4) if scores else None,
+        "min_score": round(min(scores), 4) if scores else None,
+        "max_score": round(max(scores), 4) if scores else None,
+        "spread": round(max(scores) - min(scores), 4) if scores else None,
+        "avg_input_tokens": round(statistics.mean(input_toks), 1) if input_toks else 0.0,
+        "avg_total_tokens": round(statistics.mean(total_toks), 1) if total_toks else 0.0,
+        "opened_counts": dict(sorted(opened_counts.items())),
+        "always_never_opened": always_never_opened,
+        "avg_opened_files": round(
+            statistics.mean(len(t["opened_files"]) for t in trials), 2
+        ) if trials else 0.0,
+        "total_out_of_sandbox_reads": sum(int(t.get("out_of_sandbox_count") or 0) for t in trials),
+        "out_of_sandbox_files": sorted(
+            {f for t in trials for f in (t.get("out_of_sandbox_files") or [])}
+        ),
+    }

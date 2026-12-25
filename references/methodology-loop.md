@@ -1,0 +1,28 @@
+# Methodology: Causal Graph + Execution-Backed Loop (v2.0)
+
+## 1. Why Both Retro and Ablation Are Needed
+- **Root-cause retro alone** grows defensive prose walls until instructions contradict each other and drown the context window.
+- **Blind pruning alone** cuts text detached from real production incidents, or optimizes for synthetic quiz scores while leaving real runtime bugs untouched.
+- **v2.0 Loop** unifies them: **Real Failure Traces -> Code/Native Enforcement -> Execution-Backed Ablation (only when warranted) -> Causal Failure Graph**.
+
+## 2. Four-Stage Architecture
+1. **Retro (`engine/retro.py`)**: Cluster real incidents, rollbacks, and reworks by `(root_cause, scope)` (`INV` = cross-domain invariant, `DOM` = domain-specific). Rank by impact and emit code-first remediation targets.
+2. **Code-First Enforcement & Net Subtraction**:
+   - Prefer native runtime primitives over custom wrapper scripts.
+   - Put checkable rules into types, schema validators, live post-cutover probes, and linters whose failure output includes **Remediation Injection** (exact fix instructions at failure time, zero tokens when healthy).
+   - Apply the **Net Subtraction Principle**: every change should leave fewer total rules/scripts/schedules or strictly tighter machine enforcement than before.
+3. **Execution-Backed AutoResearch (`engine/runner.py`, `engine/autoresearch.py`)**:
+   - **Eligibility Gate**: Skip LLM ablations on `<8 KB` routine text or straightforward bugfixes; reserve AutoResearch for heavy (`>=8 KB`) skills, code repos with real tests, or data-backed decision modules.
+   - **Anti-Essay-Illusion Gate**: `decide_ratchet()` rejects single-turn `mode="qa"` candidates lacking executable probes (`NO_ENTRY`). Real behavioral proof requires tool sandboxes, build/test exit codes, or deterministic probes.
+   - **Zero-Variance Hard-Safety Ratchet**: Freeze protocol SHA-256; run `n=3` isolated replicates; block `out_of_sandbox_reads > 0`, `spread > max_spread`, or any miss on `hard_safety_criteria`; verify across a distinct model family; log every trial in `results.tsv` and every discard in `tombstones.jsonl` (`KEEP_BASE` / `NO_ENTRY`).
+4. **Causal Failure Graph (`graph.json`, `engine/graph_loop.py`)**:
+   - Models `caused_by`, `prevented_by`, `verified_by`, `supersedes_prose`, `depends_on` (strictly acyclic), `invalidates_on_change`, and `feeds_back_to` (explicitly cyclic for outer meta-evolution).
+   - Use `graph_loop.py coverage` to verify every recurring root cause has both a guard and a regression test — never turn `graph.json` into a hand-maintained progress diary.
+
+## 3. Calibrated Dual Judging (When Ablation Is Eligible)
+1. **Deterministic Probes (highest priority)**: Test exit codes, JSON schemas, byte manifests (`emit_workspace_manifest`), file-open lists (`opened` vs `never_opened`), and sandbox-escape counts (`out_of_sandbox_reads`). Probes override LLM judges on objective facts.
+2. **Calibrated Binary Decision Model (optional)**: Single batched `noul` request (`>=0.70 YES`, `<=0.30 NO`, middle `AMBIGUOUS`; retry once on HTTP 502/503, fail closed on 401/403/429).
+3. **Cross-Family Atomic Judge**: Strict distinct model family (no self-judging); atomic `YES/NO + verbatim quote` per criterion (holistic 0–100 scores banned).
+
+## 4. Portable Configuration
+Keep all private endpoints, model IDs, and runtime extensions OUTSIDE the skill package via environment variables (`SKILL_LOOP_ALLOWED_MODELS`, `SKILL_LOOP_MODEL_FAMILIES`, `SKILL_LOOP_CROSS_JUDGES`, `SKILL_LOOP_DECISION_URL`, `SKILL_LOOP_DECISION_KEY_FILE`, `SKILL_LOOP_PI_EXTENSION`) or user-local `<HOME>/.config/skill-loop/config.json`.

@@ -1,0 +1,285 @@
+{
+  "schema_version": "2.2",
+  "name": "skill-loop-causal-graph",
+  "description": "Portable Causal Failure Graph + Feedback Loop schema linking real failure modes, shared root causes, executable guards, regression tests, and pruned agent prose surfaces.",
+  "nodes": [
+    {
+      "id": "meta:skill-loop",
+      "label": "skill-loop Kernel (v2.2.0)",
+      "kind": "meta"
+    },
+    {
+      "id": "surface:instructions",
+      "label": "Agent Entrypoint Instructions (SOUL / AGENTS)",
+      "kind": "surface"
+    },
+    {
+      "id": "surface:automations",
+      "label": "Scheduled & Event Automations",
+      "kind": "surface"
+    },
+    {
+      "id": "surface:memory",
+      "label": "Layered Memory & Indices",
+      "kind": "surface"
+    },
+    {
+      "id": "surface:skills",
+      "label": "Agent Skills Catalog",
+      "kind": "surface"
+    },
+    {
+      "id": "surface:repos",
+      "label": "Code Repositories & Specs",
+      "kind": "surface"
+    },
+    {
+      "id": "rc:static_check_without_live_probe",
+      "label": "Static check passed while live daemon/port/signature failed",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:prose_redline_without_lint",
+      "label": "Mechanically checkable flag/route rule enforced only in prose",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:essay_ablation_illusion",
+      "label": "Single-turn essay QA passed 1.00 while missing real tool/runtime bugs",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:cross_layer_contract_drift",
+      "label": "Cross-layer drift across instructions, mounted skills, automation paths/state, or multi-tenant memory bindings",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:one_way_dispatch_and_host_parser_blindness",
+      "label": "One-way multi-agent dispatch, silent fresh-session crons, or host catalog-parser preamble degradation",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "guard:live_cutover_probe",
+      "label": "Live Post-Cutover Probe (daemon + signature + port + same-volume)",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:remediation_lint",
+      "label": "Deterministic Static Lint with Remediation Injection",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:execution_ratchet",
+      "label": "AutoResearch Anti-Essay & Sandbox-Escape Ratchet",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:cross_layer_parity_lint",
+      "label": "Cross-Layer Parity Lint (mounted skills, script paths, pure skills/, multi-tenant memory & L2 archive exemptions)",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:bidirectional_collab_and_alert_exit_lint",
+      "label": "Bidirectional Dispatch Closure, Host Preamble & Fresh-Session Outbound Alert Exit Lint",
+      "kind": "guard"
+    },
+    {
+      "id": "test:engine_and_guards",
+      "label": "Offline Deterministic Unit & Contract Test Suite",
+      "kind": "regression_test"
+    }
+  ],
+  "edges": [
+    {
+      "from": "surface:automations",
+      "to": "surface:instructions",
+      "type": "depends_on",
+      "reason": "Automations inherit owning agent boundaries."
+    },
+    {
+      "from": "surface:automations",
+      "to": "surface:skills",
+      "type": "depends_on",
+      "reason": "Automations invoke skill runbooks."
+    },
+    {
+      "from": "surface:repos",
+      "to": "surface:skills",
+      "type": "depends_on",
+      "reason": "Repo audits apply the skill-loop repo module."
+    },
+    {
+      "from": "surface:automations",
+      "to": "rc:static_check_without_live_probe",
+      "type": "caused_by",
+      "reason": "Cutovers that skip live daemon/port probes fail silently."
+    },
+    {
+      "from": "surface:instructions",
+      "to": "rc:prose_redline_without_lint",
+      "type": "caused_by",
+      "reason": "Flag and routing prose decays without static enforcement."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:prose_redline_without_lint",
+      "type": "caused_by",
+      "reason": "Skill templates omit required flags when unchecked."
+    },
+    {
+      "from": "meta:skill-loop",
+      "to": "rc:essay_ablation_illusion",
+      "type": "caused_by",
+      "reason": "Unprobed essay QA scores mask runtime failure modes."
+    },
+    {
+      "from": "guard:live_cutover_probe",
+      "to": "rc:static_check_without_live_probe",
+      "type": "prevented_by",
+      "reason": "Probes running state, code signature, TCP/HTTP port, and volume parity."
+    },
+    {
+      "from": "guard:remediation_lint",
+      "to": "rc:prose_redline_without_lint",
+      "type": "prevented_by",
+      "reason": "Fails CI/precheck immediately with exact fix instructions."
+    },
+    {
+      "from": "guard:execution_ratchet",
+      "to": "rc:essay_ablation_illusion",
+      "type": "prevented_by",
+      "reason": "Rejects essay-only QA promotion and sandbox-escape reads."
+    },
+    {
+      "from": "guard:remediation_lint",
+      "to": "surface:instructions",
+      "type": "supersedes_prose",
+      "reason": "Replaces repetitive flag/route reminders in entrypoint prose."
+    },
+    {
+      "from": "test:engine_and_guards",
+      "to": "rc:static_check_without_live_probe",
+      "type": "verified_by",
+      "reason": "Offline mock tests + live smoke verify cutover probe."
+    },
+    {
+      "from": "test:engine_and_guards",
+      "to": "rc:prose_redline_without_lint",
+      "type": "verified_by",
+      "reason": "Regression tests verify positive and negative lint matches."
+    },
+    {
+      "from": "test:engine_and_guards",
+      "to": "rc:essay_ablation_illusion",
+      "type": "verified_by",
+      "reason": "Engine unit tests assert essay-only QA and escapes return DISCARD."
+    },
+    {
+      "from": "surface:skills",
+      "to": "surface:automations",
+      "type": "invalidates_on_change",
+      "reason": "Skill edits trigger automation contract re-checks."
+    },
+    {
+      "from": "surface:memory",
+      "to": "surface:instructions",
+      "type": "invalidates_on_change",
+      "reason": "Promoted memory facts can duplicate entrypoint prose."
+    },
+    {
+      "from": "surface:repos",
+      "to": "meta:skill-loop",
+      "type": "feeds_back_to",
+      "reason": "Repo audit lessons refine the portable kernel."
+    },
+    {
+      "from": "meta:skill-loop",
+      "to": "meta:skill-loop",
+      "type": "feeds_back_to",
+      "reason": "Outer loop keeps kernel lean and free of bureaucracy."
+    },
+    {
+      "from": "surface:instructions",
+      "to": "rc:cross_layer_contract_drift",
+      "type": "caused_by",
+      "reason": "Instruction references drift from mounted skill sets without parity lints."
+    },
+    {
+      "from": "surface:automations",
+      "to": "rc:cross_layer_contract_drift",
+      "type": "caused_by",
+      "reason": "Automation script paths and mutable state drift outside canonical skill contracts."
+    },
+    {
+      "from": "surface:memory",
+      "to": "rc:cross_layer_contract_drift",
+      "type": "caused_by",
+      "reason": "Shared multi-tenant hubs risk stray single-tenant memory bindings or false L2 archive orphan alerts."
+    },
+    {
+      "from": "surface:instructions",
+      "to": "rc:one_way_dispatch_and_host_parser_blindness",
+      "type": "caused_by",
+      "reason": "Missing host preamble structure degrades discovery and unclosed dispatches stall callers."
+    },
+    {
+      "from": "surface:automations",
+      "to": "rc:one_way_dispatch_and_host_parser_blindness",
+      "type": "caused_by",
+      "reason": "Fresh-session recurring automations without outbound alert exits fail silently."
+    },
+    {
+      "from": "guard:cross_layer_parity_lint",
+      "to": "rc:cross_layer_contract_drift",
+      "type": "prevented_by",
+      "reason": "Checks mounted-skill parity, executable script paths, pure skills/ trees, zero resident hub memory, and L2 archive exemptions."
+    },
+    {
+      "from": "guard:bidirectional_collab_and_alert_exit_lint",
+      "to": "rc:one_way_dispatch_and_host_parser_blindness",
+      "type": "prevented_by",
+      "reason": "Enforces host preamble format, explicit reply closure with <=1 hop caps, and fresh-session outbound alert exits."
+    },
+    {
+      "from": "guard:cross_layer_parity_lint",
+      "to": "surface:automations",
+      "type": "supersedes_prose",
+      "reason": "Replaces manual path and pure-skills reminders in automation prose."
+    },
+    {
+      "from": "guard:cross_layer_parity_lint",
+      "to": "surface:memory",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only multi-tenant memory binding and archive exemption warnings."
+    },
+    {
+      "from": "guard:bidirectional_collab_and_alert_exit_lint",
+      "to": "surface:instructions",
+      "type": "supersedes_prose",
+      "reason": "Replaces repetitive preamble and dispatch-closure reminders in role prose."
+    },
+    {
+      "from": "guard:bidirectional_collab_and_alert_exit_lint",
+      "to": "surface:automations",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only outbound exit reminders on fresh-session automations."
+    },
+    {
+      "from": "test:engine_and_guards",
+      "to": "rc:cross_layer_contract_drift",
+      "type": "verified_by",
+      "reason": "Contract tests verify v2.2 graph coverage and portable lint guards."
+    },
+    {
+      "from": "test:engine_and_guards",
+      "to": "rc:one_way_dispatch_and_host_parser_blindness",
+      "type": "verified_by",
+      "reason": "Contract tests verify v2.2 graph coverage and collaboration/exit guard bindings."
+    }
+  ]
+}

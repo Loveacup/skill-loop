@@ -1,0 +1,17 @@
+# Module: `repo` (Owned Code Repositories & Specs)
+
+Applies to `AGENTS.md`, `CLAUDE.md`, Cursor rules, `README.md`, and architecture/spec Markdown inside code repositories.
+
+## 1. Inventory & Code-First Replacement
+1. Measure exact UTF-8 byte sizes of every agent-facing instruction and architecture doc.
+2. Mine recent git history, PR review comments, and incident/rollback logs (`engine/retro.py`) to locate recurring failure modes.
+3. Classify every claim:
+   - `restates_code` (types, schemas, directory trees already visible in code) -> **delete**.
+   - `enforceable_as_code` (import boundaries, layering rules, naming conventions, config invariants, API contracts) -> **encode as linter, type constraint, or CI contract test FIRST**, with Remediation Injection in error messages, then delete the prose.
+   - `irreducible_judgment` (trade-offs, non-obvious invariants, release/security gates) -> **keep concisely**.
+
+## 2. Execution-Backed Diff Ablation
+- Test only with real repository tasks that produce code diffs and run the real build/test suite (never single-turn essay QA).
+- Use clean isolated clones differing ONLY in the instruction text under test (A: current full docs, B: pruned docs + code guards, C: minimal root instructions).
+- Grade **blinded diffs + test/probe exit results** (strip branch names, commit SHAs, and variant labels) and audit which docs were actually opened vs `never_opened`.
+- Convert every recurring trial failure into a new CI check or unit test rather than adding prose back.

@@ -1,64 +1,36 @@
 ---
-name: skill-authoring
-description: Create, revise, import, or audit Agent Skills; govern a named skill collection or agent instruction files such as AGENTS.md. Not for ordinary coding or executing a skill's subject task.
+name: skill-loop
+description: Design, author, govern, audit, and evolve Agent Skills and instructions (AGENTS.md, SOUL, memory, prompts, specs) via durability filters, failure-trace retro, code-first guards, causal graphs, and execution-backed AutoResearch.
 type: routine
-version: 6.3.2
-author: Hermes Agent
+version: 2.2.0
 license: MIT
-metadata:
-  repository: https://github.com/Loveacup/skill-authoring
-  hermes:
-    tags: [skill-authoring, progressive-disclosure, governance]
-    related_skills: [skill-creator]
 ---
 
-# Skill Authoring
+# Skill Loop (`skill-loop`)
 
-Help an agent do a class of work better by supplying useful expertise, direction and resources. A skill should amplify the model's reasoning, research and adaptability, not replace them with an itinerary.
+Build durable, compounding agent capabilities and prune dead prose: supply only non-inferable expertise, enforce checkable rules in code/types/lints/probes first, and prove empirically what earns its context window.
 
-## Build and practice self-evolution
+## Mode A — Author, Revise, or Govern Skills
+1. **Durability filter**: Separate short-lived `model-crutch` workarounds (keep minimal, retire early) from `compounding` assets (taste/domain contracts, external deterministic verifiers, hard safety boundaries).
+2. **Discoverable & co-located design**: Lead `description` with concrete operation + trigger moment so it survives truncation. Keep mandatory flags and **hard bans co-located in the entrypoint** — never hide active prohibitions behind misleading narrow labels (e.g. "port details") where agents will not open them.
+3. **Experience loop & attribution**: Keep raw evidence, candidate experience, and adopted guidance separate; tag `INV` (cross-domain) vs `DOM` (domain-local); isolate held-out rubrics/answers at intake; attribute atomic logical units as `helped / hurt / no_observed_effect / confounded`.
+- Load: [authoring-and-collection](references/authoring-and-collection.md) | [experience-evolution](references/experience-evolution.md)
 
-SA (Skill Authoring) both equips other skills to learn during their own use and learns from its own authoring work and their subsequent results. Preserve its creation, evaluation and governance duties. When designing a recurring skill, connect meaningful feedback to scoped experience, a next-use retrieval cue, a bounded method revision and a task-appropriate check. The target should not need SA to return for every lesson.
+## Mode B — Audit, Code-Replace & Execution-Backed Ablation
+1. **Retro from real traces (`engine/retro.py`)**: Cluster recurring incidents, rollbacks, and reworks by `(root_cause, scope[INV|DOM])`. Never add reactive prose for a failure class code can prevent.
+2. **Code first & net subtraction**: Classify claims into `restates_code` (delete), `enforceable_as_code` (encode as native primitives, typed schemas, remediation-injecting lints, cross-layer contract checks, bidirectional multi-agent/host-parser parity guards, live post-cutover probes, or tests FIRST, then delete prose), and `irreducible_judgment` (keep concisely). Every pass must leave net lower complexity.
+3. **Execution-backed AutoResearch (`engine/runner.py`, `engine/autoresearch.py`)**:
+   - **Eligibility gate**: Skip LLM ablations on routine `<8 KB` docs or bugfixes — use deterministic tests and live probes. Reserve AutoResearch for heavy (`>=8 KB`) skills, code repos with real test suites, or data-backed decision modules.
+   - **Anti-essay-illusion gate**: Single-turn essay QA without tool execution or deterministic probes is rejected (`NO_ENTRY`). Require isolated sandboxes, frozen protocol SHA-256, `n=3` replicates, `out_of_sandbox_reads == 0`, `max_spread == 0` on `hard_safety_criteria`, and dual non-self judges.
+4. **Causal failure graph (`graph.json`, `engine/graph_loop.py`)**: Track `caused_by`, `prevented_by`, `verified_by`, `supersedes_prose`, and `feeds_back_to`; verify zero uncovered root causes via `graph_loop.py coverage`.
 
-Apply that loop here too: consult relevant existing guidance, retain verified authoring lessons in the owning topic, revise within the task's authorization and revisit important changes when later evidence warrants it. Keep uncertain explanations separate from adopted guidance; allow correction, consolidation and withdrawal, not only additions. Use [Experience-driven evolution](references/evolution.md) when building or operating this capability. Markdown guides the executing agent; it does not enable background capture, grant write authority or prove improvement.
+## Non-Negotiable Boundaries
+- **Named-action gate**: Authoring, audit, or review never authorizes `git push`, deployment, repointing, or retirement (`push_policy=never`).
+- **Privacy boundary**: Scan ALL crossing files (prose, code, fixtures, configs) for secrets, host paths, emails, private IPs, and tenant markers; re-scan after every edit.
+- **Layered reporting**: Report `Prepared`, `Canonical applied`, `Runtime deployed` (fresh loader + live probe), `Published`, and `Retired` independently.
+- **Ownership**: Keep hard boundaries in the owning entrypoint; never touch unrelated dirty files or active writers.
 
-## Start with the work
-
-Understand the user's intended result and what the agent needs to accomplish it. Inspect the existing skill and its maintained source before proposing missing capabilities; runtime copies can lag or contain local adaptations. Use the target's source record to resolve ownership when copies differ.
-
-Use your judgment to choose the approach. Draw on model knowledge for familiar connective work; inspect files, tools and primary sources for facts that need verification. Research a consequential unknown, compare alternatives and seek counterevidence when they can change the design. A small correction needs a small correction, not a research project. For a substantive redesign, investigate the whole skill and relevant evidence, agree on direction, scope and tasks with the user, then edit; an assessment request is not implementation authorization.
-
-**Wording-only edits:** make the focused change, check meaning and affected links, then finish. For substantive work, keep the result and its important acceptance conditions clear; choose the amount of planning and validation the task warrants.
-
-Before changing an existing skill's behavior, establish what it must keep delivering from its existing requirements and actual behavior. A small skill can keep that baseline in its body or existing notes; do not create a separate requirements file just to begin an edit. This maintained family keeps its existing [core requirements](references/core-requirements.md). Choose traceability proportional to the work as [Author](references/author.md#keep-the-skill-traceable) explains.
-
-## Design for judgment
-
-Give the consuming agent the goal, task-specific knowledge, useful decision cues and a way to recognize a good result. Explain why a method works and when it applies. Let the agent choose tools, sequence ordinary steps, retrieve current information and adapt methods to the situation.
-
-Keep exact interfaces, required output contracts and necessary safety constraints concrete. Recommended methods are adaptable; explicit user requirements and applicable host rules remain binding. More detail earns its place when it supplies missing expertise or prevents a real failure, not merely because it makes the document look complete.
-
-Write for complete outcomes with the least delivery and maintenance burden, not the fewest lines. Prefer existing capabilities; add structure for a current consumer, obligation or demonstrated gap. Judge safeguards by what they detect and how rejection, recovery or diagnosis changes the result. Use the task's actual exposure and consequences, not hypothetical future users, to choose the engineering burden. Repair the instruction causing unnecessary work rather than stacking counter-rules. These are decision cues, not a new checklist, proof file or review stage.
-
-Make verification answer a consequential question and reuse evidence that still applies to the final state. Repeat for changed behavior, failed checks, unresolved material uncertainty or explicit requirements, not to demonstrate diligence. Finish when the requested result and proportionate evidence are complete. State meaningful limitations beside the claims they qualify; omit ritual cautionary footers and internal process narration that do not help the reader decide or act.
-
-## Reach for depth when useful
-
-- Designing or substantially improving a skill: [Author](references/author.md).
-- Diagnosing failures or deciding whether a change helps: [Evaluate](references/evaluate.md).
-- Overlap, discovery or responsibility across a named library: [Collection governance](references/collection-governance.md).
-- Improving AGENTS.md or equivalent instruction surfaces: [Agent instructions](references/agent-instructions.md).
-- Reconciling upstream, maintained and local copies: [Import](references/import.md).
-- Applying, deploying, publishing or retiring an artifact: [Release](references/release.md); [Privacy](references/privacy.md) when content crosses a trust boundary.
-- Local ownership, generated entrypoints or installation bindings: [SkillHub adapter](references/skillhub.md).
-- A "new model" audit of accumulated instructions: [Collection governance](references/collection-governance.md) plus [Agent instructions](references/agent-instructions.md) over the targets the user names, not a scan of every installed file.
-
-These are resources for the question at hand, not a sequence to complete. [Research notes](references/research-notes.md) and [changelog](references/changelog.md) provide background, not additional gates.
-
-## Carry the work through
-
-Complete the requested artifact and inspect whether it actually serves the task. Preserve unrelated work and legitimate local adaptations. Continue inside the authorized scope; ask when a material decision or missing permission really changes the next action. When replacing a writer on the same scope, obtain affirmative exit or lock/lease-release evidence first; timeout or silence alone does not show that writing stopped.
-
-Creation or review does not grant permission to publish, delete, repoint a consumer, change credentials or deploy elsewhere. Follow the named action's authority and the conditional release guidance. Missing required evidence leaves that claim blocked, while independent work can continue. Changing this skill does not waive the rules currently governing the session.
-
-Describe what changed, what was actually checked and any uncertainty material to using the result. Prefer repairing an implicated idea or resource to accumulating another warning after every run. Record behavior changes through the skill's existing history or an appropriately small note; update requirements when their meaning changed, as [Author](references/author.md#keep-the-skill-traceable) describes.
+## References
+- Surface modules: [soul](modules/soul.md) | [automation](modules/automation.md) | [memory](modules/memory.md) | [skill](modules/skill.md) | [repo](modules/repo.md)
+- Playbooks: [authoring-and-collection](references/authoring-and-collection.md) | [experience-evolution](references/experience-evolution.md) | [methodology-loop](references/methodology-loop.md) | [privacy-and-boundaries](references/privacy-and-boundaries.md) | [lifecycle-import-release](references/lifecycle-import-release.md) | [local-skillhub](references/local-skillhub.md)
+- Checks: `python3 scripts/check.py --portable` and `python3 -m unittest discover -s engine -p 'test_*.py'`

@@ -1,169 +1,193 @@
 #!/usr/bin/env python3
-"""Offline checks for this repository's Markdown subset and version markers."""
+"""Self-contained zero-dependency contract validator for skill-loop packages.
 
-import re
-import sys
-import xml.etree.ElementTree as ET
-from html import unescape
-from html.parser import HTMLParser
+Works on any machine with Python 3.9+ stdlib (no host linter required). When a local
+orca-skill-lint.py is also present, runs it as an additional cross-check unless
+--standalone is specified.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import deque
 from pathlib import Path
-from urllib.parse import unquote, urlsplit
+import re
+import subprocess
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "engine"))
+
+import graph_loop  # noqa: E402
+
+SKIP_PARTS = frozenset({".git", "__pycache__", "node_modules", ".pytest_cache"})
+ORPHAN_DIRS = frozenset({"references", "modules"})
+PRIVATE_PATH_RE = re.compile(r"(?:/Users/[A-Za-z0-9._-]+/|/Volumes/[A-Za-z0-9._-]+/|/home/[A-Za-z0-9._-]+/|[A-Za-z]:\\Users\\)")
+PRIVATE_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+RFC1918_IP_RE = re.compile(
+    r"(?<![\d.])(?:(?:10|127)\.\d{1,3}|192\.168|172\.(?:1[6-9]|2\d|3[01])|169\.254)\.\d{1,3}\.\d{1,3}(?![\d.])"
+)
 
 
-class HTMLLinks(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.links = []
-        self.ids = set()
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        for key in ("href", "src"):
-            if key in attrs:
-                self.links.append(attrs[key])
-        for key in ("id", "name"):
-            if key in attrs:
-                self.ids.add(attrs[key])
-
-
-def prose(text):
-    # Ignore fenced examples, but preserve inline code in heading slugs.
-    lines = []
-    fence = None
+def _strip_fences(text: str) -> str:
+    out: list[str] = []
+    fence: str | None = None
     for line in text.splitlines():
-        marker = re.match(r"^\s*(`{3,}|~{3,})", line)
-        if marker:
-            value = marker.group(1)
+        m = re.match(r"^\s*(`{3,}|~{3,})", line)
+        if m:
+            tok = m.group(1)
             if fence is None:
-                fence = value
-            elif value[0] == fence[0] and len(value) >= len(fence):
+                fence = tok
+            elif tok[0] == fence[0] and len(tok) >= len(fence):
                 fence = None
             continue
         if fence is None:
-            lines.append(line)
-    return "\n".join(lines)
+            out.append(line)
+    return "\n".join(out)
 
 
-def anchors(text):
-    parser = HTMLLinks()
-    parser.feed(prose(text))
-    found = set(parser.ids)
-    counts = {}
-    for title in re.findall(r"^#{1,6}\s+(.+?)(?:\s+#+)?$", prose(text), re.M):
-        title = re.sub(r"<[^>]+>", "", title)
-        title = re.sub(r"\[([^]]+)\]\([^)]*\)", r"\1", title)
-        slug = re.sub(r"[^\w\- ]", "", unescape(title).lower()).replace(" ", "-")
-        count = counts.get(slug, 0)
-        counts[slug] = count + 1
-        found.add(slug + ("-" + str(count) if count else ""))
-    return found
+def _extract_links(text: str) -> list[str]:
+    prose = re.sub(r"`[^`\n]*`", "", _strip_fences(text))
+    return [m.group(1).strip() for m in re.finditer(r"!?\[[^\]\n]*\]\(([^)\n]+)\)", prose)]
 
 
-def markdown_links(text):
-    # Balanced destinations allow parentheses in URLs; titles are not used here.
-    text = re.sub(r"`[^`\n]*`", "", prose(text))
-    for match in re.finditer(r"!?\[[^\]\n]*\]\(", text):
-        start = match.end()
-        depth = 1
-        end = start
-        while end < len(text) and depth:
-            char = text[end]
-            if char == "\\":
-                end += 2
+def _parse_frontmatter(text: str) -> dict[str, str]:
+    if not text.startswith("---\n"):
+        return {}
+    lines = text.splitlines()
+    meta: dict[str, str] = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if ":" in line and not line[0].isspace():
+            k, v = line.split(":", 1)
+            meta[k.strip()] = v.strip().strip("'\"")
+    return meta
+
+
+def validate_package(
+    target: Path,
+    *,
+    portable: bool = False,
+    max_skill_bytes: int = 12288,
+    max_desc_bytes: int = 400,
+) -> list[str]:
+    errors: list[str] = []
+    skill_md = target / "SKILL.md"
+    if not skill_md.is_file():
+        return [f"missing SKILL.md under {target}"]
+
+    raw = skill_md.read_bytes()
+    txt = raw.decode("utf-8", errors="replace")
+    meta = _parse_frontmatter(txt)
+    if not meta.get("name"):
+        errors.append("SKILL.md missing frontmatter 'name'")
+    desc = meta.get("description", "")
+    if not desc:
+        errors.append("SKILL.md missing frontmatter 'description'")
+    if len(raw) > max_skill_bytes:
+        errors.append(f"SKILL.md {len(raw)}B > {max_skill_bytes}B")
+    if len(desc.encode("utf-8")) > max_desc_bytes:
+        errors.append(f"description {len(desc.encode('utf-8'))}B > {max_desc_bytes}B")
+
+    # BFS reachability & link check
+    visited: set[Path] = {skill_md.resolve()}
+    queue: deque[Path] = deque([skill_md.resolve()])
+    while queue:
+        cur = queue.popleft()
+        cur_txt = cur.read_text(encoding="utf-8", errors="replace")
+        for dest in _extract_links(cur_txt):
+            if dest.startswith(("http://", "https://", "mailto:", "#")):
                 continue
-            if char == "(":
-                depth += 1
-            elif char == ")":
-                depth -= 1
-            end += 1
-        if depth:
-            raise ValueError("unclosed inline link")
-        destination = text[start:end - 1].strip()
-        if destination.startswith("<") and destination.endswith(">"):
-            destination = destination[1:-1]
-        yield destination
-    parser = HTMLLinks()
-    parser.feed(text)
-    yield from parser.links
+            rel_part = dest.split("#", 1)[0]
+            if not rel_part:
+                continue
+            nxt = (cur.parent / rel_part).resolve()
+            if not nxt.exists():
+                errors.append(f"broken link in {cur.relative_to(target)}: {dest}")
+                continue
+            if nxt.suffix.lower() == ".md" and nxt not in visited:
+                visited.add(nxt)
+                queue.append(nxt)
 
-
-def check(root):
-    errors = []
-    docs = sorted(root.rglob("*.md"))
-    docs = [p for p in docs if ".git" not in p.relative_to(root).parts]
-    texts = {p.resolve(): p.read_text(encoding="utf-8") for p in docs}
-    count = 0
-    for path, text in texts.items():
-        if re.search(r"^\s*\[[^]]+\]:", prose(text), re.M):
-            errors.append(f"{path.relative_to(root)}: reference-style links are unsupported")
-        try:
-            links = list(markdown_links(text))
-        except ValueError as exc:
-            errors.append(f"{path.relative_to(root)}: {exc}")
+    for p in sorted(target.rglob("*.md")):
+        rel = p.relative_to(target)
+        if any(part in SKIP_PARTS for part in rel.parts):
             continue
-        for link in links:
-            url = urlsplit(unescape(link))
-            if url.scheme or url.netloc:
+        if rel.parts[0] in ORPHAN_DIRS and p.resolve() not in visited:
+            errors.append(f"unreferenced orphan doc: {rel.as_posix()}")
+
+    # Validate causal graph if present
+    graph_file = target / "graph.json"
+    if graph_file.is_file():
+        g = graph_loop.load_graph(graph_file)
+        for g_err in graph_loop.validate_graph(g):
+            errors.append(f"graph.json: {g_err}")
+
+    # Portable privacy check
+    if portable:
+        for p in sorted(target.rglob("*")):
+            rel = p.relative_to(target)
+            if any(part in SKIP_PARTS for part in rel.parts) or not p.is_file():
                 continue
-            count += 1
-            target = (path.parent / unquote(url.path)).resolve() if url.path else path
-            try:
-                target.relative_to(root)
-            except ValueError:
-                errors.append(f"{path.relative_to(root)}: link escapes repository: {link}")
+            if p.suffix.lower() not in (".md", ".py", ".json", ".yaml", ".yml", ".sh", ".ts", ".js"):
                 continue
-            if not target.exists():
-                errors.append(f"{path.relative_to(root)}: missing target: {link}")
-            elif url.fragment and target.suffix == ".md":
-                if unquote(url.fragment) not in anchors(texts.get(target, target.read_text(encoding="utf-8"))):
-                    errors.append(f"{path.relative_to(root)}: missing anchor: {link}")
+            content = p.read_text(encoding="utf-8", errors="replace")
+            if PRIVATE_PATH_RE.search(content):
+                errors.append(f"portable leak (host_path) in {rel.as_posix()}")
+            if PRIVATE_EMAIL_RE.search(content):
+                errors.append(f"portable leak (email) in {rel.as_posix()}")
+            if RFC1918_IP_RE.search(content):
+                errors.append(f"portable leak (private_ip) in {rel.as_posix()}")
 
-    skill = (root / "SKILL.md").read_text(encoding="utf-8")
-    match = re.search(r"^version: (\d+\.\d+\.\d+)$", skill, re.M)
-    version = match.group(1) if match else "INVALID"
-    if not match:
-        errors.append("SKILL.md: missing semantic version")
-    for name in ("README.md", "README.zh-CN.md"):
-        markers = re.findall(r"\*\*v(\d+\.\d+\.\d+) ·", (root / name).read_text(encoding="utf-8"))
-        if markers != [version]:
-            errors.append(f"{name}: version marker does not match SKILL.md")
-    history = (root / "references/changelog.md").read_text(encoding="utf-8")
-    first = re.search(r"^## v(\d+\.\d+\.\d+)", history, re.M)
-    if not first or first.group(1) != version:
-        errors.append("changelog: latest version does not match SKILL.md")
+    return errors
 
-    svg_path = root / "assets/learning-loop.svg"
-    try:
-        svg = ET.parse(svg_path).getroot()
-        ns = "{http://www.w3.org/2000/svg}"
-        if svg.tag != ns + "svg" or not svg.get("viewBox"):
-            errors.append("diagram: missing SVG root/viewBox")
-        ids = {el.get("id") for el in svg.iter() if el.get("id")}
-        if svg.get("role") != "img" or not svg.get("aria-labelledby"):
-            errors.append("diagram: missing accessible name")
-        for name in svg.get("aria-labelledby", "").split():
-            if name not in ids:
-                errors.append("diagram: unresolved accessible name")
-        for el in svg.iter():
-            if el.tag in {ns + "script", ns + "foreignObject", ns + "image"}:
-                errors.append("diagram: unsupported active or external content")
-            for key, value in el.attrib.items():
-                if key.lower().startswith("on") or (key.endswith("href") and not value.startswith("#")):
-                    errors.append("diagram: active or external attribute")
-    except (OSError, ET.ParseError) as exc:
-        errors.append(f"diagram: {exc}")
 
-    for path in root.rglob("*"):
-        if ".git" not in path.relative_to(root).parts and path.is_symlink():
-            errors.append(f"symlink not allowed in portable payload: {path.relative_to(root)}")
-    return errors, version, len(docs), count
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", default=str(ROOT), help="Skill root directory to validate")
+    parser.add_argument("--portable", action="store_true", help="Enable portable privacy/tenant leak scan")
+    parser.add_argument("--standalone", action="store_true", help="Skip optional host linter cross-check")
+    parser.add_argument("--max-skill-bytes", type=int, default=12288)
+    parser.add_argument("--max-desc-bytes", type=int, default=400)
+    args = parser.parse_args(argv)
+
+    target = Path(args.root).resolve()
+    errs = validate_package(
+        target,
+        portable=args.portable,
+        max_skill_bytes=args.max_skill_bytes,
+        max_desc_bytes=args.max_desc_bytes,
+    )
+    if errs:
+        print(f"FAIL ({len(errs)} issue(s)):")
+        for e in errs:
+            print(f"  - {e}")
+        return 2
+
+    host_linter = Path.home() / ".local/bin/orca-skill-lint.py"
+    if not args.standalone and host_linter.is_file():
+        cmd = [
+            sys.executable,
+            str(host_linter),
+            "--catalog",
+            str(target.parent),
+            "--skills",
+            target.name,
+            "--max-skill-bytes",
+            str(args.max_skill_bytes),
+            "--max-desc-bytes",
+            str(args.max_desc_bytes),
+            "--summary",
+        ]
+        if args.portable:
+            cmd.extend(["--portable-skills", target.name])
+        rc = subprocess.run(cmd, check=False).returncode
+        if rc != 0:
+            return rc
+
+    print(f"PASS: {target.name} (portable={args.portable})")
+    return 0
 
 
 if __name__ == "__main__":
-    errors, version, documents, links = check(ROOT)
-    if errors:
-        print("FAIL\n" + "\n".join(errors), file=sys.stderr)
-        sys.exit(1)
-    print(f"PASS v{version}: {documents} Markdown files, {links} local links; version and SVG checks")
+    raise SystemExit(main())

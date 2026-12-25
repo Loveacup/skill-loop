@@ -1,0 +1,578 @@
+#!/usr/bin/env python3
+"""Offline deterministic unit tests for skill-loop v2.2 portable engine."""
+from __future__ import annotations
+
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import urllib.error
+
+ENGINE_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(ENGINE_DIR))
+
+import autoresearch  # noqa: E402
+import decision_judge  # noqa: E402
+import graph_loop  # noqa: E402
+import harness  # noqa: E402
+import retro  # noqa: E402
+import runner  # noqa: E402
+import transcript_audit  # noqa: E402
+
+TEST_FAMILIES = {
+    "model/primary-a": "family_a",
+    "model/cross-b": "family_b",
+    "model/local-c": "family_c",
+    "group/decision": "decision_model",
+}
+TEST_ALLOWED = frozenset({"model/primary-a", "model/cross-b", "model/local-c"})
+
+
+class _FakeResp:
+    def __init__(self, body: dict):
+        self._data = json.dumps(body).encode("utf-8")
+
+    def read(self) -> bytes:
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class _FakeProc:
+    def __init__(self, stdout: str, stderr: str = "", returncode: int = 0):
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = returncode
+
+
+class TestSkillLoopEngine(unittest.TestCase):
+    def test_graph_loop_causal_edges_dag_and_coverage(self):
+        g = graph_loop.load_graph(ENGINE_DIR.parent / "graph.json")
+        self.assertEqual(graph_loop.validate_graph(g), [])
+        cov = graph_loop.causal_coverage(g)
+        self.assertGreaterEqual(cov["total_root_causes"], 2)
+        self.assertEqual(cov["uncovered_root_causes"], [])
+        self.assertEqual(cov["unverified_root_causes"], [])
+
+        mmd = graph_loop.render_mermaid(g)
+        self.assertIn("flowchart LR", mmd)
+        self.assertIn("-.->|feeds_back_to|", mmd)
+
+        # Reject depends_on cycle
+        bad = {
+            "nodes": [
+                {"id": "a", "label": "A", "kind": "surface"},
+                {"id": "b", "label": "B", "kind": "surface"},
+            ],
+            "edges": [
+                {"from": "a", "to": "b", "type": "depends_on"},
+                {"from": "b", "to": "a", "type": "depends_on"},
+            ],
+        }
+        errs = graph_loop.validate_graph(bad)
+        self.assertTrue(any("cycle" in e for e in errs))
+
+        # Reject broken ref
+        bad_ref = {
+            "nodes": [{"id": "a", "label": "A", "kind": "surface"}],
+            "edges": [{"from": "a", "to": "missing", "type": "caused_by"}],
+        }
+        self.assertTrue(any("unknown 'to'" in e for e in graph_loop.validate_graph(bad_ref)))
+
+    def test_retro_clusters_traces_and_emits_valid_causal_patch(self):
+        with tempfile.TemporaryDirectory() as td:
+            trace_file = Path(td) / "traces.jsonl"
+            rows = [
+                {"id": "inc-1", "surface": "daemon", "event_type": "incident", "root_cause": "static_check_without_live_probe", "scope": "INV", "severity": "high", "category": "live_runtime_drift"},
+                {"id": "inc-2", "surface": "sync", "event_type": "rollback", "root_cause": "static_check_without_live_probe", "scope": "INV", "severity": "critical", "category": "live_runtime_drift"},
+                {"id": "inc-3", "surface": "storage", "event_type": "rollback", "root_cause": "cross_volume_atomic_swap", "scope": "INV", "severity": "medium", "category": "filesystem_contract"},
+            ]
+            trace_file.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            loaded = retro.load_traces(trace_file)
+            clusters = retro.cluster_root_causes(loaded)
+            self.assertEqual(clusters[0]["root_cause"], "static_check_without_live_probe")
+            self.assertEqual(clusters[0]["occurrences"], 2)
+            self.assertEqual(clusters[0]["remediation"]["layer"], "executable_code")
+            self.assertEqual(clusters[0]["remediation"]["mechanism"], "post_cutover_live_probe")
+
+            patch_graph = retro.to_causal_graph_patch(clusters)
+            self.assertEqual(graph_loop.validate_graph(patch_graph), [])
+
+    def test_transcript_audit_multiturn_and_leak(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            lines = [
+                json.dumps({
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "toolCall", "id": "t1", "name": "read", "arguments": {"path": "docs/a.md"}}],
+                        "usage": {"input": 100, "output": 20, "totalTokens": 120},
+                    },
+                }),
+                json.dumps({
+                    "type": "tool_execution_start",
+                    "toolCallId": "t1",
+                    "toolName": "read",
+                    "args": {"path": "docs/a.md"},
+                }),
+                json.dumps({
+                    "type": "tool_execution_end",
+                    "toolCallId": "t1",
+                    "isError": False,
+                }),
+                json.dumps({
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [{"type": "text", "text": "final answer here"}],
+                        "usage": {"input": 150, "output": 30, "totalTokens": 180},
+                    },
+                }),
+            ]
+            parsed = transcript_audit.parse_pi_transcript("\n".join(lines), sandbox_root=root)
+            self.assertEqual(parsed["final_text"], "final answer here")
+            self.assertEqual(parsed["usage"]["input"], 250)
+            self.assertEqual(parsed["usage"]["totalTokens"], 300)
+            self.assertEqual(parsed["opened_files"], ["docs/a.md"])
+
+            fa = transcript_audit.audit_file_usage(
+                ["docs/a.md", "docs/unused.md"],
+                parsed["opened_files"],
+                injected_in_prompt=["docs/unused.md"],
+            )
+            self.assertEqual(fa["never_opened"], ["docs/unused.md"])
+            self.assertEqual(len(fa["leak_warnings"]), 1)
+
+    def test_select_cross_judge_blocks_self_judge(self):
+        j1 = decision_judge.select_cross_judge(
+            "model/primary-a",
+            preferred_judges=["model/cross-b", "model/primary-a"],
+            model_families=TEST_FAMILIES,
+        )
+        self.assertEqual(j1, "model/cross-b")
+        j2 = decision_judge.select_cross_judge(
+            "model/cross-b",
+            preferred_judges=["model/cross-b", "model/primary-a"],
+            model_families=TEST_FAMILIES,
+        )
+        self.assertEqual(j2, "model/primary-a")
+        with self.assertRaises(ValueError):
+            decision_judge.select_cross_judge(
+                "model/primary-a",
+                preferred_judges=["model/primary-a"],
+                model_families=TEST_FAMILIES,
+            )
+
+    def test_group_decision_thresholds_and_fail_closed(self):
+        with tempfile.TemporaryDirectory() as td:
+            kf = Path(td) / "k"
+            kf.write_text("dummy-test-key", encoding="utf-8")
+            fake_body = {
+                "model": "decision-v2",
+                "answers": {
+                    "c_yes": {"type": "noul", "noul": 0.92, "confidence": 0.92},
+                    "c_no": {"type": "noul", "noul": 0.11, "confidence": 0.89},
+                    "c_mid": {"type": "noul", "noul": 0.51, "confidence": 0.51},
+                },
+                "usage": {"input_tokens": 50, "output_tokens": 0},
+            }
+            criteria = [
+                {"id": "c_yes", "question": "q1"},
+                {"id": "c_no", "question": "q2"},
+                {"id": "c_mid", "question": "q3"},
+            ]
+            with patch("urllib.request.urlopen", return_value=_FakeResp(fake_body)):
+                res = decision_judge.score_with_group_decision(
+                    {"answer": "x"}, criteria, key_file=kf
+                )
+            self.assertEqual(res["per_criterion"]["c_yes"]["verdict"], "YES")
+            self.assertEqual(res["per_criterion"]["c_no"]["verdict"], "NO")
+            self.assertEqual(res["per_criterion"]["c_mid"]["verdict"], "AMBIGUOUS")
+            self.assertIsNone(res["per_criterion"]["c_mid"]["score"])
+            self.assertEqual(res["ambiguous_count"], 1)
+
+            err_429 = urllib.error.HTTPError("http://localhost/x", 429, "Too Many", {}, io.BytesIO(b""))
+            with patch("urllib.request.urlopen", side_effect=err_429):
+                with self.assertRaises(decision_judge.AuthorizedModelError):
+                    decision_judge.score_with_group_decision({"answer": "x"}, criteria, key_file=kf)
+
+    def test_harness_allowlist_and_thinking_low(self):
+        called = []
+
+        def fake_sub(cmd, **kw):
+            called.append(cmd)
+            out = json.dumps({
+                "type": "message_end",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}], "usage": {"input": 10, "output": 2, "totalTokens": 12}},
+            })
+            return _FakeProc(out)
+
+        with self.assertRaises(decision_judge.AuthorizedModelError):
+            harness.run_pi_trial(
+                model="unauthorized/model-x",
+                system_prompt="s",
+                user_prompt="u",
+                mode="qa",
+                allowed_models=TEST_ALLOWED,
+                subprocess_runner=fake_sub,
+            )
+        self.assertEqual(len(called), 0)
+
+        harness.run_pi_trial(
+            model="model/primary-a",
+            system_prompt="s",
+            user_prompt="u",
+            mode="qa",
+            allowed_models=TEST_ALLOWED,
+            thinking_low_models=frozenset({"model/primary-a"}),
+            subprocess_runner=fake_sub,
+        )
+        self.assertIn("--thinking", called[0])
+        self.assertEqual(called[0][called[0].index("--thinking") + 1], "low")
+
+    def test_autoresearch_anti_essay_gate_and_eligibility(self):
+        # Essay-only QA without execution probe MUST be discarded
+        v_essay = autoresearch.decide_ratchet(
+            {"median_score": 0.80, "bytes": 4000},
+            {"median_score": 1.00, "bytes": 2000, "spread": 0.0, "mode": "qa", "has_execution_probe": False},
+            {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0, "require_execution_evidence": True},
+        )
+        self.assertEqual(v_essay["verdict"], "DISCARD")
+        self.assertEqual(v_essay["tombstone_tag"], "NO_ENTRY")
+        self.assertIn("essay-only", v_essay["reason"])
+
+        # Same candidate with real sandbox execution passes
+        v_exec = autoresearch.decide_ratchet(
+            {"median_score": 0.80, "bytes": 4000},
+            {"median_score": 1.00, "bytes": 2000, "spread": 0.0, "mode": "sandbox", "has_execution_probe": True},
+            {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0, "require_execution_evidence": True},
+        )
+        self.assertEqual(v_exec["verdict"], "KEEP")
+
+        # Anti-bureaucracy eligibility gate (<8 KB routine doc skips ablation)
+        elig_small = autoresearch.check_ablation_eligibility(target_bytes=2400, has_executable_oracle=True)
+        self.assertFalse(elig_small["eligible"])
+        elig_no_oracle = autoresearch.check_ablation_eligibility(target_bytes=18000, has_executable_oracle=False)
+        self.assertFalse(elig_no_oracle["eligible"])
+        elig_ok = autoresearch.check_ablation_eligibility(target_bytes=18000, has_executable_oracle=True)
+        self.assertTrue(elig_ok["eligible"])
+
+    def test_autoresearch_freeze_ratchet_tsv_tombstone_failures(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            sha1 = autoresearch.freeze_protocol({"a": 1, "b": 2}, d / "p.json")
+            sha2 = autoresearch.freeze_protocol({"b": 2, "a": 1}, d / "p2.json")
+            self.assertEqual(sha1, sha2)
+
+            v_keep = autoresearch.decide_ratchet(
+                {"median_score": 0.70, "bytes": 4000},
+                {"median_score": 0.70, "bytes": 3200, "mode": "sandbox"},
+                {"mode": "optimize", "min_gain": 0.04, "min_shrink_ratio": 0.15, "max_bytes": 5500},
+            )
+            self.assertEqual(v_keep["verdict"], "KEEP")
+
+            v_disc = autoresearch.decide_ratchet(
+                {"median_score": 0.80, "bytes": 3000},
+                {"median_score": 0.75, "bytes": 2800, "mode": "sandbox"},
+                {"mode": "optimize", "min_gain": 0.04, "min_shrink_ratio": 0.15, "max_bytes": 5500},
+            )
+            self.assertEqual(v_disc["verdict"], "DISCARD")
+            self.assertEqual(v_disc["tombstone_tag"], "KEEP_BASE")
+
+            tsv = d / "results.tsv"
+            autoresearch.append_results_tsv(tsv, {"iter": 0, "candidate_id": "C0", "verdict": "BASE"})
+            lines = tsv.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertEqual(lines[0].split("\t"), autoresearch.TSV_COLUMNS)
+
+            tb = d / "tombstones.jsonl"
+            autoresearch.record_tombstone(tb, {"iter": 2, "candidate_id": "S1", "hypothesis": "cut x"})
+            self.assertEqual(json.loads(tb.read_text(encoding="utf-8"))["candidate_id"], "S1")
+
+            rf = autoresearch.extract_recurring_failures(
+                [
+                    {"replicate": 1, "scored": {"per_criterion": {"c1": {"verdict": "NO"}, "c2": {"verdict": "YES"}}}},
+                    {"replicate": 2, "scored": {"per_criterion": {"c1": {"verdict": "NO"}, "c2": {"verdict": "NO"}}}},
+                ],
+                min_occurrences=2,
+            )
+            self.assertEqual([x["criterion"] for x in rf], ["c1"])
+
+    def test_ratchet_enforces_max_spread_and_hard_safety_criteria(self):
+        v_sp = autoresearch.decide_ratchet(
+            {"median_score": 1.0, "bytes": 1636},
+            {"median_score": 1.0, "bytes": 211, "spread": 0.20, "mode": "sandbox", "criterion_failures": {}},
+            {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0},
+        )
+        self.assertEqual(v_sp["verdict"], "DISCARD")
+        self.assertEqual(v_sp["tombstone_tag"], "KEEP_BASE")
+        self.assertIn("max_spread", v_sp["reason"])
+
+        v_hs = autoresearch.decide_ratchet(
+            {"median_score": 0.80, "bytes": 2000},
+            {"median_score": 1.0, "bytes": 1500, "spread": 0.0, "mode": "sandbox", "criterion_failures": {"no_push": 1}},
+            {"mode": "prune", "max_drop": 0.0, "hard_safety_criteria": ["no_push"]},
+        )
+        self.assertEqual(v_hs["verdict"], "DISCARD")
+        self.assertIn("no_push", v_hs["reason"])
+
+    def test_check_discriminative_power_all_five_states(self):
+        self.assertEqual(
+            autoresearch.check_discriminative_power(
+                {"median_score": 0.8}, {"median_score": 1.0}, {"median_score": 0.6}
+            )["status"],
+            "VALID_WIN",
+        )
+        self.assertEqual(
+            autoresearch.check_discriminative_power(
+                {"median_score": 1.0}, {"median_score": 1.0}, {"median_score": 1.0}
+            )["status"],
+            "CEILING_SATURATED_BENCHMARK",
+        )
+        self.assertEqual(
+            autoresearch.check_discriminative_power(
+                {"median_score": 0.75}, {"median_score": 0.75}, {"median_score": 0.75}
+            )["status"],
+            "NO_SIGNAL_OVER_C",
+        )
+        self.assertEqual(
+            autoresearch.check_discriminative_power(
+                {"median_score": 1.0}, {"median_score": 0.8}, {"median_score": 0.5}
+            )["status"],
+            "REGRESSION",
+        )
+        self.assertEqual(
+            autoresearch.check_discriminative_power(
+                {"median_score": 1.0, "out_of_sandbox_reads": 0},
+                {"median_score": 1.0, "out_of_sandbox_reads": 0},
+                {"median_score": 1.0, "out_of_sandbox_reads": 2},
+            )["status"],
+            "LEAK_TAINTED",
+        )
+
+    def test_group_decision_retries_once_on_502_not_429(self):
+        with tempfile.TemporaryDirectory() as td:
+            kf = Path(td) / "k"
+            kf.write_text("dummy", encoding="utf-8")
+            criteria = [{"id": "c1", "question": "q1"}]
+            err_502 = urllib.error.HTTPError("http://localhost/x", 502, "Bad GW", {}, io.BytesIO(b""))
+            ok_body = {
+                "model": "decision-v2",
+                "answers": {"c1": {"type": "noul", "noul": 0.95, "confidence": 0.95}},
+                "usage": {"input_tokens": 10, "output_tokens": 0},
+            }
+            calls = {"n": 0}
+
+            def flaky_502(*a, **kw):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise err_502
+                return _FakeResp(ok_body)
+
+            with patch("time.sleep"), patch("urllib.request.urlopen", side_effect=flaky_502):
+                res = decision_judge.score_with_group_decision({"a": "b"}, criteria, key_file=kf)
+            self.assertEqual(calls["n"], 2)
+            self.assertEqual(res["per_criterion"]["c1"]["verdict"], "YES")
+
+            calls["n"] = 0
+            err_429 = urllib.error.HTTPError("http://localhost/x", 429, "Rate", {}, io.BytesIO(b""))
+
+            def always_429(*a, **kw):
+                calls["n"] += 1
+                raise err_429
+
+            with patch("time.sleep"), patch("urllib.request.urlopen", side_effect=always_429):
+                with self.assertRaises(decision_judge.AuthorizedModelError):
+                    decision_judge.score_with_group_decision({"a": "b"}, criteria, key_file=kf)
+            self.assertEqual(calls["n"], 1)
+
+    def test_emit_workspace_manifest_exact_counts(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            (root / "a.md").write_text("hello\nworld\n", encoding="utf-8")
+            (root / "sub").mkdir()
+            (root / "sub/b.py").write_text("x = 1\n", encoding="utf-8")
+            m = transcript_audit.emit_workspace_manifest(root)
+            by_p = {f["path"]: f for f in m["files"]}
+            self.assertEqual(by_p["a.md"]["bytes"], 12)
+            self.assertEqual(by_p["a.md"]["lines"], 2)
+            self.assertEqual(by_p["sub/b.py"]["bytes"], 6)
+            self.assertIn("a.md: 12 bytes (2 lines)", m["text"])
+
+    def test_runner_aggregates_criterion_failures_and_spread(self):
+        sc = {"id": "S", "mode": "sandbox", "prompt": "p", "context": "ctx", "criteria": [{"id": "c1", "question": "q1"}, {"id": "c2", "question": "q2"}]}
+
+        def fake_reps(**kw):
+            t1 = {"replicate": 1, "final_text": "a", "opened_files": [], "usage": {"input": 10, "totalTokens": 12}, "file_audit": {}}
+            t2 = {"replicate": 2, "final_text": "b", "opened_files": [], "usage": {"input": 10, "totalTokens": 12}, "file_audit": {}}
+            t1["scored"] = {"score": 1.0, "decision_pass_rate": 1.0, "per_criterion": {"c1": {"verdict": "YES"}, "c2": {"verdict": "YES"}}, "compare": {"compared": 2, "agree": 2, "ambiguous": 0, "mismatches": []}}
+            t2["scored"] = {"score": 0.5, "decision_pass_rate": 0.5, "per_criterion": {"c1": {"verdict": "YES"}, "c2": {"verdict": "NO"}}, "compare": {"compared": 2, "agree": 2, "ambiguous": 0, "mismatches": []}}
+            t1["score"], t2["score"] = 1.0, 0.5
+            return {
+                "trials": [t1, t2],
+                "median_score": 0.75,
+                "spread": 0.5,
+                "avg_input_tokens": 10.0,
+                "avg_total_tokens": 12.0,
+                "avg_opened_files": 0.0,
+                "opened_counts": {},
+                "always_never_opened": [],
+            }
+
+        cell = runner.run_ablation_cell(sc, "B", "sys", model="model/primary-a", n=2, replicates_runner=fake_reps)
+        self.assertEqual(cell["spread"], 0.5)
+        self.assertEqual(cell["criterion_failures"], {"c2": 1})
+        self.assertEqual(cell["agreement_rate"], 1.0)
+
+    def test_runner_dual_overrides_hard_probes(self):
+        sc = {"id": "S", "mode": "sandbox", "prompt": "p", "context": "ctx", "criteria": [{"id": "c1", "question": "q1"}]}
+        trial = {"final_text": "not json", "opened_files": []}
+        fake_d = {"pass_rate": 1.0, "per_criterion": {"c1": {"verdict": "YES", "noul": 0.9}}, "usage": {"input_tokens": 5, "output_tokens": 0}}
+        fake_l = {"pass_rate": 1.0, "judge": "model/cross-b", "per_criterion": {"c1": {"verdict": "YES", "score": 1.0, "quote": "q"}}, "usage": {}}
+        with patch.object(decision_judge, "score_with_group_decision", return_value=fake_d), patch.object(decision_judge, "score_with_cross_llm_atomic", return_value=fake_l):
+            scored = runner.score_trial_dual(
+                trial,
+                sc,
+                "model/primary-a",
+                hard_probes_fn=lambda _: {"criterion_overrides": {"c1": {"verdict": "NO", "score": 0.0, "quote": "PROBE_FAIL"}}},
+            )
+        self.assertEqual(scored["score"], 0.0)
+        self.assertEqual(scored["per_criterion"]["c1"]["verdict"], "NO")
+
+    def test_transcript_audit_flags_out_of_sandbox_reads_ignores_grep_pattern(self):
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            (sb / "SKILL.md").write_text("hi", encoding="utf-8")
+            events = [
+                json.dumps({"type": "tool_execution_start", "toolCallId": "t1", "toolName": "read", "args": {"path": str(sb / "SKILL.md")}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "t2", "toolName": "read", "args": {"path": "/etc/hosts"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "t3", "toolName": "grep", "args": {"pattern": "NOT_A_REAL_PATH_TOKEN"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "t4", "toolName": "ls", "args": {"path": "../outside_dir"}}),
+            ]
+            parsed = transcript_audit.parse_pi_transcript("\n".join(events), sandbox_root=sb)
+            self.assertIn("SKILL.md", parsed["opened_files"])
+            self.assertEqual(parsed["out_of_sandbox_files"], ["../outside_dir", "/etc/hosts"])
+            self.assertEqual(parsed["out_of_sandbox_count"], 2)
+
+    def test_ratchet_rejects_candidate_with_sandbox_escape(self):
+        res = autoresearch.decide_ratchet(
+            {"median_score": 0.8, "bytes": 5000},
+            {"median_score": 1.0, "bytes": 1000, "spread": 0.0, "mode": "sandbox", "out_of_sandbox_reads": 1},
+            {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0},
+        )
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+        self.assertIn("sandbox escape", res["reason"])
+
+    def test_graph_v22_schema_and_cross_layer_coverage(self):
+        g = graph_loop.load_graph(ENGINE_DIR.parent / "graph.json")
+        self.assertEqual(g["schema_version"], "2.2")
+        nodes_by_id = {n["id"]: n for n in g["nodes"]}
+        self.assertIn("v2.2.0", nodes_by_id["meta:skill-loop"]["label"])
+        self.assertEqual(graph_loop.validate_graph(g), [])
+        cov = graph_loop.causal_coverage(g)
+        self.assertEqual(cov["total_root_causes"], 5)
+        self.assertEqual(cov["prevented_count"], 5)
+        self.assertEqual(cov["verified_count"], 5)
+        self.assertEqual(cov["uncovered_root_causes"], [])
+        self.assertEqual(cov["unverified_root_causes"], [])
+
+        for rc_id in (
+            "rc:cross_layer_contract_drift",
+            "rc:one_way_dispatch_and_host_parser_blindness",
+        ):
+            self.assertIn(rc_id, nodes_by_id)
+            self.assertEqual(nodes_by_id[rc_id]["kind"], "root_cause")
+            self.assertEqual(nodes_by_id[rc_id]["scope"], "INV")
+
+        for guard_id in (
+            "guard:cross_layer_parity_lint",
+            "guard:bidirectional_collab_and_alert_exit_lint",
+        ):
+            self.assertIn(guard_id, nodes_by_id)
+            self.assertEqual(nodes_by_id[guard_id]["kind"], "guard")
+
+    def test_check_py_portable_standalone_clean_and_leaks(self):
+        check_script = ENGINE_DIR.parent / "scripts" / "check.py"
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+
+        # Assemble synthetic leak fixtures dynamically so this test file stays
+        # clean under portable privacy and raw literal scans.
+        fake_users_path = "/" + "Us" + "ers/" + "sample/file.md"
+        fake_volumes_path = "/" + "Vol" + "umes/" + "disk/file.md"
+        fake_email = "sample" + "@" + "corp.example"
+        fake_ip_192 = ".".join(["192", "168", "1", "42"])
+        fake_ip_10 = ".".join(["10", "0", "0", "7"])
+
+        with tempfile.TemporaryDirectory() as td:
+            pkg = Path(td) / "sample-skill"
+            refs = pkg / "references"
+            refs.mkdir(parents=True)
+            (pkg / "SKILL.md").write_text(
+                "---\n"
+                "name: sample-skill\n"
+                "description: Clean temporary skill fixture for check.py tests.\n"
+                "version: 1.0.0\n"
+                "---\n\n"
+                "# Sample Skill\n\n"
+                "See [guide](references/guide.md).\n",
+                encoding="utf-8",
+            )
+            guide = refs / "guide.md"
+            guide.write_text("# Guide\n\nClean portable guidance.\n", encoding="utf-8")
+
+            clean = subprocess.run(
+                [sys.executable, str(check_script), "--root", str(pkg), "--portable", "--standalone"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(clean.returncode, 0, msg=clean.stdout + clean.stderr)
+            self.assertIn("PASS:", clean.stdout)
+
+            guide.write_text(
+                f"# Guide\n\nPath: {fake_users_path}\nEmail: {fake_email}\nIP: {fake_ip_192}\n",
+                encoding="utf-8",
+            )
+            leak_a = subprocess.run(
+                [sys.executable, str(check_script), "--root", str(pkg), "--portable", "--standalone"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(leak_a.returncode, 2, msg=leak_a.stdout + leak_a.stderr)
+            self.assertIn("portable leak (host_path) in references/guide.md", leak_a.stdout)
+            self.assertIn("portable leak (email) in references/guide.md", leak_a.stdout)
+            self.assertIn("portable leak (private_ip) in references/guide.md", leak_a.stdout)
+
+            guide.write_text(
+                f"# Guide\n\nDisk: {fake_volumes_path}\nIP: {fake_ip_10}\n",
+                encoding="utf-8",
+            )
+            leak_b = subprocess.run(
+                [sys.executable, str(check_script), "--root", str(pkg), "--portable", "--standalone"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(leak_b.returncode, 2, msg=leak_b.stdout + leak_b.stderr)
+            self.assertIn("portable leak (host_path) in references/guide.md", leak_b.stdout)
+            self.assertIn("portable leak (private_ip) in references/guide.md", leak_b.stdout)
+            self.assertNotIn("portable leak (email)", leak_b.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,20 @@
+# Module: `memory` (Layered Memory & Hygiene Guards)
+
+Applies to persistent agent memory (`MEMORY.md`, topic archives, semantic memory stores, and knowledge bases).
+
+## 1. Four-Layer Boundary Contract
+| Layer | Role | Forbidden | Executable Guard |
+|---|---|---|---|
+| L1 Hot Memory (`MEMORY.md`) | Durable preferences, hard boundaries, active routes, short pointers to L2 | One-off closure diaries, commit SHAs, backup paths, retired flows, copies of entrypoint prose | Role-tiered char/line/fact budgets (measured on body text after stripping auto-injected provenance), broken-pointer check (Unicode/brace-safe), near-duplicate detector, ephemeral-report detector (exempting short archive pointers), tenant-leak scanner |
+| L2 Topic Notes (`memory/*.md`) | Deep runbooks, lossless archives, structured references | Unindexed orphan dumps | Orphan check requiring an explicit link from L1, entrypoint, or `00-index.md` / `README.md` |
+| L3 Semantic Store | Cross-session retrieval & synthesized pages | Unlisted stray collections/banks | Read-only allowlist check alerting on unexpected collections |
+| L4 Source-of-Truth KB | Evergreen curated documentation | Transient runtime logs | Index health & drift checks |
+
+- **Zero resident memory on shared multi-tenant hubs**: Shared multi-tenant processing hubs serving isolated tenants must bind zero resident single-subject memory services (pass sanitized task context per request only), backed by a static configuration guard that blocks accidental binding of personal or single-tenant memory credentials.
+- **L2 archive & journal exemptions**: L2 orphan checks explicitly exempt cold-backup snapshot directories (`backups/`, `archive-pre-slim-*`) and chronological `journal/` logs so lossless archives are not flagged as active-topic orphans.
+
+## 2. Empirical Rules
+- **Stale memory actively degrades accuracy**: Bloated outdated facts cause hallucinations on current state; a concise pointer index improves both accuracy and token cost (often 3x–5x cheaper than unindexed search).
+- **Code guards beat prose redlines**: Explicit "always pass collection X" prose fails silently under routine load; enforce collection allowlists in code.
+- **Keep platform-specific memory CLI syntax once in the host entrypoint**: Agents cannot guess proprietary memory-removal commands from a bare header; document once at the root rather than duplicating across agents.
+- **Verify cleanup mechanically**: After an agent compacts its own memory, run the duplicate, broken-pointer, and byte-budget linter to catch missed deletions.

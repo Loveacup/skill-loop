@@ -1,0 +1,25 @@
+# Module: `automation` (Scheduled & Event-Driven Automations)
+
+Applies to recurring prompts, webhook handlers, watch tasks, and operational crons.
+
+## 1. Zero-Token Prechecks First
+Before waking an LLM on a recurring schedule, push every deterministic gate into a zero-token precheck script:
+- Date/timezone window math and empty-day silence.
+- Idempotency checks (skip if today's complete artifact already exists; never let a partial stub suppress a real run).
+- Lock/busy checks and safe skip on sleeping peers.
+- Live runtime verification after cutovers (daemon running state, binary signature, TCP/HTTP listener, filesystem volume parity).
+
+## 2. Subtraction & Native Primitives
+- Periodically audit for zombie, disabled, or overlapping schedules; delete or merge before tuning prompt wording.
+- Use native platform CLI commands directly; avoid thin custom wrapper scripts that drift from upstream behavior.
+- Never hardcode volatile model IDs inside automation definitions if the host supports inheriting the owning agent's current model.
+
+## 3. Prompt Discipline & Validation
+- Keep operational prompts concise (target `<4 KB`); move long checklists into on-demand runbooks and verify with sandbox tool-open logs that agents actually open them.
+- Verify immutable invariants (schedule, target session mode, event filter, precheck exit semantics) before and after every edit.
+- Do NOT run essay-only LLM ablations on small operational prompt tweaks; validate with precheck unit tests and a live dry-run smoke test.
+
+## 4. Cross-Layer Path, State & Outbound Alert Contracts
+- **Executable path verification**: Mechanically verify that every local script or precheck path referenced by an automation exists on disk and has executable permissions before activation.
+- **Pure managed skill directories**: Never place unregistered ad-hoc scripts or mutable `state/` directories inside managed `skills/` trees; keep managed skills pure and canonical, and store mutable runtime state in external state directories.
+- **Explicit outbound exit for fresh-session crons**: Require every isolated fresh-session (`new`-session) recurring automation to declare and verify an explicit outbound alert, ticket, or notification exit path so failures and findings never vanish into a silent black hole.
