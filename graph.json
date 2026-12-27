@@ -1,11 +1,11 @@
 {
-  "schema_version": "2.3",
+  "schema_version": "2.4",
   "name": "skill-loop-causal-graph",
   "description": "Portable Causal Failure Graph + Feedback Loop schema linking real failure modes, shared root causes, executable guards, regression tests, and pruned agent prose surfaces.",
   "nodes": [
     {
       "id": "meta:skill-loop",
-      "label": "skill-loop Kernel (v2.3.0)",
+      "label": "skill-loop Kernel (v2.4.0)",
       "kind": "meta"
     },
     {
@@ -76,6 +76,24 @@
       "scope": "INV"
     },
     {
+      "id": "rc:final_state_overwrite_and_unit_drift",
+      "label": "Terminal-state overwrite masking retries/fallbacks/trips and mixed counter or time units",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:ungated_self_attested_rule_mutation",
+      "label": "Self-attested/unsigned-owner mutation of live rules and silent fail-open",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:unbounded_state_and_split_retro_loops",
+      "label": "Unbounded state/queues/locks and parallel unconsumed retro loops",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
       "id": "guard:live_cutover_probe",
       "label": "Live Post-Cutover Probe (daemon + signature + port + same-volume)",
       "kind": "guard"
@@ -108,6 +126,21 @@
     {
       "id": "guard:engine_stress_and_nonbinary_privacy",
       "label": "Shell/Tilde Escape Audit, Finite/Allowlist Ratchet, Iterative DFS + File Lock, Tolerant JSONL & Non-Binary Privacy Scan",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:append_only_attempt_and_fallback_trace",
+      "label": "Append-Only Attempt/Fallback Trace, Unit-Delta Accounting & Zero-Echo Diagnostics",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:human_gate_and_non_self_attested_evolution",
+      "label": "Human-Gated Non-Self-Attested Live-Rule Evolution & FP/FN Fixture Gate",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:bounded_state_gc_and_single_owner_loop",
+      "label": "Bounded State TTL/Rotation/Orphan-Lock GC & Single-Owner Retro Loop",
       "kind": "guard"
     },
     {
@@ -356,6 +389,132 @@
       "to": "rc:eval_harness_escape_and_corruption",
       "type": "verified_by",
       "reason": "Stress unit tests cover shell/tilde escapes, NaN/mode spoofing, non-binary leaks, 5000-node DAGs, 16-thread updates, and malformed JSONL."
+    },
+    {
+      "from": "surface:repos",
+      "to": "rc:final_state_overwrite_and_unit_drift",
+      "type": "caused_by",
+      "reason": "Terminal snapshots erase retry/fallback/trip history and mix counter/time units."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:final_state_overwrite_and_unit_drift",
+      "type": "caused_by",
+      "reason": "Terminal snapshots erase retry/fallback/trip history and mix counter/time units."
+    },
+    {
+      "from": "surface:automations",
+      "to": "rc:final_state_overwrite_and_unit_drift",
+      "type": "caused_by",
+      "reason": "Terminal snapshots erase retry/fallback/trip history and mix counter/time units."
+    },
+    {
+      "from": "guard:append_only_attempt_and_fallback_trace",
+      "to": "rc:final_state_overwrite_and_unit_drift",
+      "type": "prevented_by",
+      "reason": "Enforces append-only attempt/fallback traces, per-hop delta accounting with unified units, and structured zero-echo diagnostics."
+    },
+    {
+      "from": "test:engine_and_guards",
+      "to": "rc:final_state_overwrite_and_unit_drift",
+      "type": "verified_by",
+      "reason": "Offline regression tests verify v2.4 engine and contract guards."
+    },
+    {
+      "from": "surface:repos",
+      "to": "rc:ungated_self_attested_rule_mutation",
+      "type": "caused_by",
+      "reason": "Live rules mutate on self-attested counts or unsigned owner flags without a human gate."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:ungated_self_attested_rule_mutation",
+      "type": "caused_by",
+      "reason": "Live rules mutate on self-attested counts or unsigned owner flags without a human gate."
+    },
+    {
+      "from": "surface:automations",
+      "to": "rc:ungated_self_attested_rule_mutation",
+      "type": "caused_by",
+      "reason": "Live rules mutate on self-attested counts or unsigned owner flags without a human gate."
+    },
+    {
+      "from": "guard:human_gate_and_non_self_attested_evolution",
+      "to": "rc:ungated_self_attested_rule_mutation",
+      "type": "prevented_by",
+      "reason": "Requires human approval, signed evidence, single-source enums, and positive/negative FP/FN regression fixtures for live-rule changes."
+    },
+    {
+      "from": "test:engine_and_guards",
+      "to": "rc:ungated_self_attested_rule_mutation",
+      "type": "verified_by",
+      "reason": "Offline regression tests verify v2.4 engine and contract guards."
+    },
+    {
+      "from": "surface:repos",
+      "to": "rc:unbounded_state_and_split_retro_loops",
+      "type": "caused_by",
+      "reason": "Queues, locks, and cutover snapshots accumulate without TTL while parallel retro stores lack consumers."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:unbounded_state_and_split_retro_loops",
+      "type": "caused_by",
+      "reason": "Queues, locks, and cutover snapshots accumulate without TTL while parallel retro stores lack consumers."
+    },
+    {
+      "from": "surface:automations",
+      "to": "rc:unbounded_state_and_split_retro_loops",
+      "type": "caused_by",
+      "reason": "Queues, locks, and cutover snapshots accumulate without TTL while parallel retro stores lack consumers."
+    },
+    {
+      "from": "guard:bounded_state_gc_and_single_owner_loop",
+      "to": "rc:unbounded_state_and_split_retro_loops",
+      "type": "prevented_by",
+      "reason": "Enforces TTL/rotation/orphan-lock reclamation, active consumers, and one owning retro loop per concern."
+    },
+    {
+      "from": "test:engine_and_guards",
+      "to": "rc:unbounded_state_and_split_retro_loops",
+      "type": "verified_by",
+      "reason": "Offline regression tests verify v2.4 engine and contract guards."
+    },
+    {
+      "from": "guard:append_only_attempt_and_fallback_trace",
+      "to": "surface:repos",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only observability, gating, and bounded-state reminders with executable checks."
+    },
+    {
+      "from": "guard:append_only_attempt_and_fallback_trace",
+      "to": "surface:automations",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only observability, gating, and bounded-state reminders with executable checks."
+    },
+    {
+      "from": "guard:human_gate_and_non_self_attested_evolution",
+      "to": "surface:skills",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only observability, gating, and bounded-state reminders with executable checks."
+    },
+    {
+      "from": "guard:human_gate_and_non_self_attested_evolution",
+      "to": "surface:instructions",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only observability, gating, and bounded-state reminders with executable checks."
+    },
+    {
+      "from": "guard:bounded_state_gc_and_single_owner_loop",
+      "to": "surface:automations",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only observability, gating, and bounded-state reminders with executable checks."
+    },
+    {
+      "from": "guard:bounded_state_gc_and_single_owner_loop",
+      "to": "surface:repos",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only observability, gating, and bounded-state reminders with executable checks."
     }
   ]
 }

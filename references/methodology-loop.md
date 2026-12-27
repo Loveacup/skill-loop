@@ -1,4 +1,4 @@
-# Methodology: Causal Graph + Execution-Backed Loop (v2.3)
+# Methodology: Causal Graph + Execution-Backed Loop (v2.4)
 
 ## 1. Why Both Retro and Ablation Are Needed
 - **Root-cause retro alone** grows defensive prose walls until instructions contradict each other and drown the context window.
@@ -6,14 +6,14 @@
 - **v2.0 Loop** unifies them: **Real Failure Traces -> Code/Native Enforcement -> Execution-Backed Ablation (only when warranted) -> Causal Failure Graph**.
 
 ## 2. Four-Stage Architecture
-1. **Retro (`engine/retro.py`)**: Cluster real incidents, rollbacks, and reworks by `(root_cause, scope)` (`INV` = cross-domain invariant, `DOM` = domain-specific). Rank by impact and emit code-first remediation targets.
+1. **Retro (`engine/retro.py`)**: Cluster real incidents, rollbacks, and reworks by `(layer, root_cause/plugin)` with per-bucket dedupe (`scope` marks `INV` = cross-domain invariant vs `DOM` = domain-specific). Rank by impact and emit code-first remediation targets; `--check-source-completeness` warns when traces lack `attempt`/`round` or high-revision records look all-green (suspected terminal-state overwrite).
 2. **Code-First Enforcement & Net Subtraction**:
    - Prefer native runtime primitives over custom wrapper scripts.
    - Put checkable rules into types, schema validators, live post-cutover probes, and linters whose failure output includes **Remediation Injection** (exact fix instructions at failure time, zero tokens when healthy).
    - Apply the **Net Subtraction Principle**: every change should leave fewer total rules/scripts/schedules or strictly tighter machine enforcement than before.
 3. **Execution-Backed AutoResearch (`engine/runner.py`, `engine/autoresearch.py`)**:
    - **Eligibility Gate**: Skip LLM ablations on `<8 KB` routine text or straightforward bugfixes; reserve AutoResearch for heavy (`>=8 KB`) skills, code repos with real tests, or data-backed decision modules.
-   - **Anti-Essay-Illusion Gate**: `decide_ratchet()` enforces strict execution-mode allowlist (`sandbox`, `exec`, `repo`, `tool`) + `has_execution_probe` and rejects non-finite (`NaN`/`Inf`) scores or thresholds (`NO_ENTRY`).
+   - **Anti-Essay-Illusion Gate**: `decide_ratchet()` enforces strict execution-mode allowlist (`sandbox`, `exec`, `repo`, `tool`) + strict `has_execution_probe is True`, rejects missing/non-finite `spread` when `max_spread` is enabled (`NO_ENTRY`), and rejects non-finite (`NaN`/`Inf`) scores or thresholds.
    - **Zero-Variance Hard-Safety Ratchet**: Freeze protocol SHA-256; run `n=3` isolated replicates; block `out_of_sandbox_reads > 0` (including `~`/`~user` and shell command/redirection paths), `spread > max_spread`, or any miss on `hard_safety_criteria`; verify across a distinct model family; log every trial in `results.tsv` and every discard in `tombstones.jsonl` (`KEEP_BASE` / `NO_ENTRY`).
 4. **Causal Failure Graph (`graph.json`, `engine/graph_loop.py`)**:
    - Models `caused_by`, `prevented_by`, `verified_by`, `supersedes_prose`, `depends_on` (strictly acyclic via iterative 3-color DFS), `invalidates_on_change`, and `feeds_back_to` (explicitly cyclic for outer meta-evolution).

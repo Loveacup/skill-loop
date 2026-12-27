@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shlex
 
 ERROR_PATTERNS = (
     re.compile(r"\bHTTP\s*(?:Error\s*)?(403|429)\b", re.IGNORECASE),
@@ -25,7 +24,6 @@ BRANCH_RE = re.compile(r"\b(?:branch|ref)[:=]\s*[A-Za-z0-9._/\-]+\b", re.IGNOREC
 SHELL_TOOL_NAMES = frozenset({"bash", "sh", "shell", "exec"})
 SAFE_DEV_PATHS = frozenset({"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"})
 URL_PREFIX_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.\-]*://")
-REDIR_PATH_RE = re.compile(r"(?:>>?|<)\s*([^\s;&|<>'\"]+|'[^']*'|\"[^\"]*\")")
 
 
 def _classify_path(raw_path: str, sandbox_root: Path | None) -> tuple[str, bool]:
@@ -35,6 +33,8 @@ def _classify_path(raw_path: str, sandbox_root: Path | None) -> tuple[str, bool]
     candidate = raw_path.strip()
     if not candidate:
         return "", False
+    if "$HOME" in candidate or "${HOME}" in candidate:
+        return candidate.replace("\\", "/"), True
     expanded = os.path.expanduser(candidate)
     if sandbox_root is not None:
         if candidate.startswith("~") and expanded.startswith("~"):
@@ -50,35 +50,324 @@ def _classify_path(raw_path: str, sandbox_root: Path | None) -> tuple[str, bool]
     return os.path.normpath(expanded).replace("\\", "/"), False
 
 
+_SHELL_EXEC_COMMANDS = frozenset({"bash", "sh", "dash", "zsh", "ksh"})
+_PATTERN_COMMANDS = frozenset({"awk", "gawk", "mawk", "nawk", "sed", "grep", "egrep", "fgrep"})
+_SHELL_REDIR_OPS = frozenset({"<", ">", ">>", "<<", "<>", ">&", "<&"})
+_HOME_REF_RE = re.compile(r"\$(?:HOME|\{HOME\})(?=/|$)")
+
+
+def _tokenize_shell(command: str) -> list[tuple[str, str]]:
+    """Quote-aware shell token state machine returning ('word'|'op', value) pairs."""
+    tokens: list[tuple[str, str]] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    n = len(command)
+
+    def flush() -> None:
+        if buf:
+            tokens.append(("word", "".join(buf)))
+            buf.clear()
+
+    while i < n:
+        ch = command[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = None
+            elif ch == "\\" and i + 1 < n:
+                nxt = command[i + 1]
+                if nxt in ('"', "\\", "$", "`", "\n"):
+                    buf.append(nxt)
+                else:
+                    buf.append(ch)
+                    buf.append(nxt)
+                i += 1
+            else:
+                buf.append(ch)
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 < n:
+                buf.append(command[i + 1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == "\n":
+            flush()
+            tokens.append(("op", ";"))
+            i += 1
+            continue
+        if ch.isspace():
+            flush()
+            i += 1
+            continue
+        if ch in ";&|()<>":
+            flush()
+            op = ch
+            if i + 1 < n:
+                pair = command[i : i + 2]
+                if pair in ("&&", "||", ">>", "<<", "<>", ">&", "<&"):
+                    op = pair
+                    i += 1
+            tokens.append(("op", op))
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    flush()
+    return tokens
+
+
+def _looks_like_path_token(token: str) -> bool:
+    if not token or URL_PREFIX_RE.match(token) or token in SAFE_DEV_PATHS:
+        return False
+    if token == ".." or token.startswith(("/", "~/", "../")):
+        return True
+    if token in ("~", "$HOME", "${HOME}"):
+        return True
+    if _HOME_REF_RE.search(token):
+        return True
+    if re.match(r"^~[A-Za-z0-9._-]+(?:/|$)", token):
+        return True
+    if re.search(r"(?:^|/)\.\.(?:/|$)", token):
+        return True
+    return False
+
+
+def _clean_shell_token(tok: str) -> str:
+    cleaned = tok.strip("`'\"(),;")
+    if not cleaned:
+        return ""
+    cleaned = re.sub(r"^(?:\d*>>?|\d*<)", "", cleaned)
+    if cleaned.startswith("--") and "=" in cleaned:
+        cleaned = cleaned.split("=", 1)[1].strip("'\"")
+    elif "=" in cleaned and not cleaned.startswith(("/", "~", ".")):
+        rhs = cleaned.split("=", 1)[1].strip("'\"")
+        if _looks_like_path_token(rhs):
+            cleaned = rhs
+    return cleaned
+
+
+def _append_path_candidate(out: list[str], tok: str) -> None:
+    cleaned = _clean_shell_token(tok)
+    if cleaned and _looks_like_path_token(cleaned):
+        out.append(cleaned)
+
+
+def _extract_pattern_command_candidates(cmd: str, args: list[str]) -> list[str]:
+    """Audit file operands of grep/sed/awk while exempting non-path regex/script args."""
+    out: list[str] = []
+    end_opts = False
+    script_or_pattern_seen = False
+    i = 0
+
+    def add(tok: str) -> None:
+        _append_path_candidate(out, tok)
+
+    if cmd in ("grep", "egrep", "fgrep"):
+        value_opts = {
+            "-m", "-A", "-B", "-C", "-d", "-D", "-e", "-f",
+            "--regexp", "--file", "--include", "--exclude", "--exclude-dir",
+            "--label", "--color", "--binary-files", "--devices", "--directories",
+        }
+        while i < len(args):
+            a = args[i]
+            if not end_opts and a == "--":
+                end_opts = True
+                i += 1
+                continue
+            if not end_opts and a.startswith("-") and a != "-":
+                if a in ("-e", "--regexp"):
+                    script_or_pattern_seen = True
+                    i += 2
+                    continue
+                if a.startswith("--regexp="):
+                    script_or_pattern_seen = True
+                    i += 1
+                    continue
+                if a in ("-f", "--file"):
+                    if i + 1 < len(args):
+                        add(args[i + 1])
+                    script_or_pattern_seen = True
+                    i += 2
+                    continue
+                if a.startswith("--file="):
+                    add(a.split("=", 1)[1])
+                    script_or_pattern_seen = True
+                    i += 1
+                    continue
+                if a in value_opts:
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if not script_or_pattern_seen:
+                script_or_pattern_seen = True
+                i += 1
+                continue
+            add(a)
+            i += 1
+        return out
+
+    if cmd == "sed":
+        value_opts = {"-e", "--expression", "-f", "--file", "-l"}
+        while i < len(args):
+            a = args[i]
+            if not end_opts and a == "--":
+                end_opts = True
+                i += 1
+                continue
+            if not end_opts and a.startswith("-") and a != "-":
+                if a in ("-e", "--expression"):
+                    script_or_pattern_seen = True
+                    i += 2
+                    continue
+                if a.startswith("--expression="):
+                    script_or_pattern_seen = True
+                    i += 1
+                    continue
+                if a in ("-f", "--file"):
+                    if i + 1 < len(args):
+                        add(args[i + 1])
+                    script_or_pattern_seen = True
+                    i += 2
+                    continue
+                if a.startswith("--file="):
+                    add(a.split("=", 1)[1])
+                    script_or_pattern_seen = True
+                    i += 1
+                    continue
+                if a in value_opts:
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if not script_or_pattern_seen:
+                script_or_pattern_seen = True
+                i += 1
+                continue
+            add(a)
+            i += 1
+        return out
+
+    # awk family
+    while i < len(args):
+        a = args[i]
+        if not end_opts and a == "--":
+            end_opts = True
+            i += 1
+            continue
+        if not end_opts and a.startswith("-") and a != "-":
+            if a in ("-f", "--file"):
+                if i + 1 < len(args):
+                    add(args[i + 1])
+                script_or_pattern_seen = True
+                i += 2
+                continue
+            if a.startswith("--file="):
+                add(a.split("=", 1)[1])
+                script_or_pattern_seen = True
+                i += 1
+                continue
+            if a in ("-v", "--assign", "-F", "--field-separator"):
+                i += 2
+                continue
+            if a.startswith(("--assign=", "--field-separator=")):
+                i += 1
+                continue
+            i += 1
+            continue
+        if not script_or_pattern_seen:
+            script_or_pattern_seen = True
+            i += 1
+            continue
+        add(a)
+        i += 1
+    return out
+
+
 def _extract_shell_path_candidates(command: str) -> list[str]:
-    """Extract path-like tokens (including redirections) from shell command strings."""
+    """Extract path-like tokens from shell commands via a quote-aware token state machine."""
     if not command:
         return []
-    raw_tokens: list[str] = []
-    try:
-        raw_tokens.extend(shlex.split(command, posix=True))
-    except ValueError:
-        raw_tokens.extend(command.split())
-    for m in REDIR_PATH_RE.findall(command):
-        raw_tokens.append(m.strip("'\""))
+    tokens = _tokenize_shell(command)
+    commands: list[tuple[list[str], list[str]]] = []
+    words: list[str] = []
+    redirs: list[str] = []
+    i = 0
+    while i < len(tokens):
+        kind, val = tokens[i]
+        if kind == "word":
+            words.append(val)
+            i += 1
+            continue
+        if val in _SHELL_REDIR_OPS:
+            if i + 1 < len(tokens) and tokens[i + 1][0] == "word":
+                redirs.append(tokens[i + 1][1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if words or redirs:
+            commands.append((words, redirs))
+            words, redirs = [], []
+        i += 1
+    if words or redirs:
+        commands.append((words, redirs))
 
     candidates: list[str] = []
-    for tok in raw_tokens:
-        cleaned = tok.strip("`'\"(),;")
-        if not cleaned:
+    for cmd_words, cmd_redirs in commands:
+        for redir in cmd_redirs:
+            _append_path_candidate(candidates, redir)
+        if not cmd_words:
             continue
-        # Handle glued redirections such as </etc/passwd or >/tmp/out.
-        cleaned = re.sub(r"^(?:\d*>>?|\d*<)", "", cleaned)
-        if cleaned.startswith("--") and "=" in cleaned:
-            cleaned = cleaned.split("=", 1)[1].strip("'\"")
-        elif "=" in cleaned and not cleaned.startswith(("/", "~", ".")):
-            rhs = cleaned.split("=", 1)[1].strip("'\"")
-            if rhs.startswith(("/", "~", "../")):
-                cleaned = rhs
-        if not cleaned or URL_PREFIX_RE.match(cleaned) or cleaned in SAFE_DEV_PATHS:
+        cmd_idx = 0
+        while cmd_idx < len(cmd_words):
+            w = cmd_words[cmd_idx]
+            if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w):
+                _append_path_candidate(candidates, w)
+                cmd_idx += 1
+                continue
+            break
+        if cmd_idx >= len(cmd_words):
             continue
-        if cleaned == "~" or cleaned.startswith(("/", "~/", "../")) or re.match(r"^~[A-Za-z0-9._-]+(?:/|$)", cleaned) or "/../" in cleaned:
-            candidates.append(cleaned)
+        cmd = os.path.basename(cmd_words[cmd_idx]).lower()
+        args = cmd_words[cmd_idx + 1 :]
+
+        if cmd in _SHELL_EXEC_COMMANDS:
+            skip_idx: int | None = None
+            for j, arg in enumerate(args):
+                is_c_flag = arg == "-c" or (
+                    arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]
+                )
+                if is_c_flag and j + 1 < len(args):
+                    candidates.extend(_extract_shell_path_candidates(args[j + 1]))
+                    skip_idx = j + 1
+                    break
+            for j, arg in enumerate(args):
+                if j == skip_idx:
+                    continue
+                _append_path_candidate(candidates, arg)
+            continue
+
+        if cmd in _PATTERN_COMMANDS:
+            candidates.extend(_extract_pattern_command_candidates(cmd, args))
+            continue
+
+        for arg in args:
+            _append_path_candidate(candidates, arg)
     return candidates
 
 

@@ -1,0 +1,24 @@
+# Changelog
+
+All notable changes to `skill-loop` are documented in this file.
+
+## [2.4.0] - 2026-12-27
+
+### Engine hardening
+- `engine/transcript_audit.py`: quote-aware shell token state machine detects bare `..`, `$HOME`/`${HOME}`, and nested `bash -c`/`sh -c` payloads while exempting non-path regex/script arguments of `awk`/`sed`/`grep`.
+- `engine/autoresearch.py`: `has_execution_probe` must be strictly boolean `True`; enabling `max_spread` with missing/non-finite `spread` returns `NO_ENTRY`.
+- `engine/harness.py`: `DOC_SUFFIXES` can be extended via explicit parameter, `SKILL_LOOP_DOC_SUFFIXES`, or `doc_suffixes` in local `config.json` (so `.id` files enter `opened_counts`).
+- `engine/retro.py`: `--check-source-completeness` warns on missing `attempt`/`round` metadata or all-green high-revision traces (suspected terminal-state overwrite); clustering buckets by `(layer, root_cause/plugin)` with per-bucket dedupe.
+
+### Modules
+- `modules/repo.md`: append-only observability (no terminal-state overwrite, per-hop deltas, unified time units), bounded directories/queues/locks with TTL and orphan `.lock` reclamation, and zero-echo structured diagnostics.
+- `modules/automation.md`: narrow `--ensure` rebuild rules with fail-closed IPC timeouts, annual 5-field cron vs expired fixed windows, informational links vs blocking dependencies, and stale cutover/rollback directory TTL sweeps.
+- `modules/skill.md`: ban empty `runs=[]`/unsigned-owner self-attested live-rule mutation (human approval required), require paired FP/FN fixtures plus single-source enums, and tier crutch pruning into delete / offline replay proof / `n=3` cross-family blind review.
+
+### Causal graph and tests
+- `graph.json`: schema `2.4` adds 3 `INV` root causes and 3 guards (`10/10` covered) with `caused_by`, `prevented_by`, `verified_by`, and `supersedes_prose` edges.
+- `engine/test_engine.py`: offline positive/negative fixtures for shell escapes and grep/awk exemptions, strict probe/spread gates, suffix extension, source completeness and bucketing, and graph `2.4` coverage.
+
+## [2.3.0] - 2025-12-25
+
+- Added dynamic agent-following, expired schedule sweeps, L1/L2 weekly inbox routing, dual-mode tenant wrappers, lifecycle audits, memory schema guards, full non-binary privacy scanning, `NaN`/exec-mode ratchet hardening, iterative DFS with file locking, tolerant JSONL parsing, and schema `2.3` graph coverage.

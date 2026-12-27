@@ -12,6 +12,21 @@ from pathlib import Path
 import sys
 from typing import Any
 
+HIGH_REVISION_THRESHOLD = 5
+GREEN_TERMINAL_STATES = frozenset(
+    {"ok", "done", "success", "succeeded", "supported", "pass", "passed", "green", "complete", "completed"}
+)
+FAILURE_TRACE_KEYS = (
+    "failed",
+    "failed_or_retried",
+    "retries",
+    "retry_count",
+    "recoveries",
+    "degraded",
+    "fallback_count",
+    "error_count",
+)
+
 SEVERITY_WEIGHTS: dict[str, float] = {
     "critical": 4.0,
     "high": 3.0,
@@ -73,20 +88,26 @@ def cluster_root_causes(
     *,
     min_occurrences: int = 1,
 ) -> list[dict[str, Any]]:
-    """Group production traces by (root_cause, scope) and rank by frequency and severity."""
+    """Group production traces by (layer, root_cause/plugin) with per-bucket dedupe.
+
+    Bucketing by layer plus root_cause (falling back to plugin) keeps unrelated
+    classes apart so later pairing/aggregation stays linear instead of quadratic.
+    """
     buckets: dict[tuple[str, str], dict[str, Any]] = {}
     for rec in records:
-        rc = str(rec.get("root_cause") or "unclassified").strip()
+        plugin = str(rec.get("plugin") or "").strip()
+        rc = str(rec.get("root_cause") or plugin or "unclassified").strip()
         scope = str(rec.get("scope") or "INV").strip().upper()
         if scope not in ("INV", "DOM"):
             scope = "INV"
-        sev = str(rec.get("severity") or "medium").strip().lower()
-        weight = SEVERITY_WEIGHTS.get(sev, 2.0) * max(1, int(rec.get("repeats") or 1))
-        key = (rc, scope)
-        b = buckets.setdefault(
-            key,
-            {
+        layer = str(rec.get("layer") or scope or "INV").strip()
+        key = (layer, rc)
+        b = buckets.get(key)
+        if b is None:
+            b = {
                 "root_cause": rc,
+                "layer": layer,
+                "plugin": plugin,
                 "scope": scope,
                 "category": str(rec.get("category") or "").strip().lower(),
                 "occurrences": 0,
@@ -96,16 +117,26 @@ def cluster_root_causes(
                 "sample_ids": [],
                 "candidate_guard": "",
                 "non_mechanizable": bool(rec.get("non_mechanizable", False)),
-            },
-        )
+                "_seen_ids": set(),
+            }
+            buckets[key] = b
+        rid = str(rec.get("id") or "").strip()
+        if rid and rid in b["_seen_ids"]:
+            continue
+        if rid:
+            b["_seen_ids"].add(rid)
+        sev = str(rec.get("severity") or "medium").strip().lower()
+        weight = SEVERITY_WEIGHTS.get(sev, 2.0) * max(1, int(rec.get("repeats") or 1))
         b["occurrences"] += max(1, int(rec.get("repeats") or 1))
         b["impact_score"] += weight
+        if not b["plugin"] and plugin:
+            b["plugin"] = plugin
         if rec.get("surface"):
             b["surfaces"].add(str(rec["surface"]))
         if rec.get("event_type"):
             b["event_types"].add(str(rec["event_type"]))
-        if rec.get("id") and len(b["sample_ids"]) < 5:
-            b["sample_ids"].append(str(rec["id"]))
+        if rid and len(b["sample_ids"]) < 5 and rid not in b["sample_ids"]:
+            b["sample_ids"].append(rid)
         if rec.get("candidate_guard") and not b["candidate_guard"]:
             b["candidate_guard"] = str(rec["candidate_guard"])
         if not rec.get("non_mechanizable", False):
@@ -117,6 +148,8 @@ def cluster_root_causes(
             continue
         item = {
             "root_cause": b["root_cause"],
+            "layer": b["layer"],
+            "plugin": b["plugin"],
             "scope": b["scope"],
             "category": b["category"] or "general",
             "occurrences": b["occurrences"],
@@ -132,6 +165,70 @@ def cluster_root_causes(
 
     ranked.sort(key=lambda x: (-x["impact_score"], -x["occurrences"], x["root_cause"]))
     return ranked
+
+
+def _record_is_all_green(rec: dict[str, Any]) -> bool:
+    status = rec.get("status", rec.get("state", rec.get("result", rec.get("outcome"))))
+    if status is not None and str(status).strip().lower() not in GREEN_TERMINAL_STATES:
+        return False
+    for key in FAILURE_TRACE_KEYS:
+        val = rec.get(key)
+        if isinstance(val, bool):
+            if val:
+                return False
+        elif isinstance(val, (int, float)):
+            if val > 0:
+                return False
+        elif isinstance(val, (list, dict, tuple, set)) and len(val) > 0:
+            return False
+    return True
+
+
+def check_source_completeness(
+    records: list[dict[str, Any]],
+    *,
+    high_revision_threshold: int = HIGH_REVISION_THRESHOLD,
+) -> dict[str, Any]:
+    """Warn when source traces lack attempt/round fields or look too green at high revision."""
+    missing_attempt: set[str] = set()
+    missing_round: set[str] = set()
+    suspects: list[dict[str, Any]] = []
+    for idx, rec in enumerate(records, 1):
+        rid = str(rec.get("id") or rec.get("run_id") or f"record#{idx}")
+        if rec.get("attempt") is None:
+            missing_attempt.add(rid)
+        if rec.get("round") is None:
+            missing_round.add(rid)
+        rev_raw = rec.get("revision")
+        if isinstance(rev_raw, bool):
+            continue
+        try:
+            rev = int(rev_raw) if rev_raw is not None else None
+        except (TypeError, ValueError):
+            rev = None
+        if rev is not None and rev >= high_revision_threshold and _record_is_all_green(rec):
+            suspects.append({"id": rid, "revision": rev})
+
+    warnings: list[str] = []
+    missing_ids = sorted(missing_attempt | missing_round)
+    if missing_ids:
+        warnings.append(
+            f"missing attempt/round metadata in {len(missing_ids)} record(s): suspected incomplete trace "
+            f"(samples: {', '.join(missing_ids[:5])})"
+        )
+    if suspects:
+        sample = ", ".join(f"{s['id']}(rev={s['revision']})" for s in suspects[:5])
+        warnings.append(
+            f"high revision with all-green terminal state in {len(suspects)} record(s): "
+            f"suspected final-state overwrite ({sample})"
+        )
+    return {
+        "total_records": len(records),
+        "missing_attempt_count": len(missing_attempt),
+        "missing_round_count": len(missing_round),
+        "high_revision_green_suspects": suspects,
+        "warnings": warnings,
+    }
 
 
 def to_causal_graph_patch(clusters: list[dict[str, Any]]) -> dict[str, Any]:
@@ -168,16 +265,28 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--min-occurrences", type=int, default=1)
     parser.add_argument("--top", type=int, default=10)
     parser.add_argument("--emit-graph-patch", action="store_true", help="Include causal graph nodes/edges patch")
+    parser.add_argument(
+        "--check-source-completeness",
+        action="store_true",
+        help="Warn on missing attempt/round metadata or all-green high-revision traces",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
     records = load_traces(Path(args.input))
+    completeness = None
+    if args.check_source_completeness:
+        completeness = check_source_completeness(records)
+        for warning in completeness["warnings"]:
+            print(f"warning: {warning}", file=sys.stderr)
     clusters = cluster_root_causes(records, min_occurrences=args.min_occurrences)[: args.top]
     payload: dict[str, Any] = {
         "total_records": len(records),
         "cluster_count": len(clusters),
         "clusters": clusters,
     }
+    if completeness is not None:
+        payload["source_completeness"] = completeness
     if args.emit_graph_patch:
         payload["graph_patch"] = to_causal_graph_patch(clusters)
 

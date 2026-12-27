@@ -20,3 +20,9 @@ Applies to `AGENTS.md`, `CLAUDE.md`, Cursor rules, `README.md`, and architecture
 - **Shell & tilde sandbox escape auditing**: Expand `~` (treating unexpanded `~user` as out-of-sandbox) and parse `bash`/`sh` commands and redirections for absolute, tilde, or parent-traversal paths so shell calls cannot silently read outside the fixture.
 - **Non-finite & strict exec-mode ratchets**: Reject `NaN`/`Inf` in every score, spread, and threshold field, and gate promotion on an explicit execution-mode allowlist (`sandbox`, `exec`, `repo`, `tool`) plus a verified probe flag.
 - **Scale & concurrency safety**: Validate dependency DAGs with iterative 3-color explicit-stack DFS (no recursion limits on 5,000+ node chains), serialize graph read-modify-write updates with an exclusive file lock, and skip malformed JSONL trace lines with line-numbered warnings by default (`strict=True` raises).
+
+## 4. Observability, Units & Bounded State (v2.4)
+- **No terminal-state overwrite**: Never let a final success snapshot erase retries, fallbacks, trips, or degraded attempts; persist append-only attempt/fallback traces and clear queues only after explicit ACK.
+- **Single-hop deltas & unified units**: Compute per-hop/per-attempt deltas instead of accumulating lifetime counters, and suffix every timing field with one consistent unit (`*_ms` or `*_s`) without mixing them.
+- **Bounded directories, queues & locks**: Every persisted directory/queue declares an active consumer plus TTL/rotation and orphan `.lock` reclamation; check stale state on a schedule.
+- **Structured diagnostics with zero echo**: Emit machine-readable, redacted diagnostic codes/reasons without echoing secrets, raw payloads, or full logs.

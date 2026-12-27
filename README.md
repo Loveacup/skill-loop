@@ -4,11 +4,11 @@
 
 Portable kernel for authoring, auditing, pruning, and evolving Agent Skills and agent instructions (`SKILL.md`, `AGENTS.md`, `SOUL.md`, automations, layered memory, and code repositories).
 
-Repository: [https://github.com/Loveacup/skill-loop](https://github.com/Loveacup/skill-loop)
+Repository: [https://github.com/Loveacup/skill-loop](https://github.com/Loveacup/skill-loop) · [Changelog](CHANGELOG.md)
 
 ## Evolution from `skill-authoring`
 
-`skill-loop` (`v2.3.0`) evolves from `Loveacup/skill-authoring` (`v6.3.2`) into a leaner, code-first, self-verifying dual-wing package with full Git history preserved. Obsolete prose-only guides and assets from `v6.3.2` were replaced by compact surface modules, a zero-dependency Python 3.9+ validation/evaluation engine, and a machine-readable causal failure graph ([graph.json](graph.json)).
+`skill-loop` (`v2.4.0`) evolves from `Loveacup/skill-authoring` (`v6.3.2`) into a leaner, code-first, self-verifying dual-wing package with full Git history preserved. Obsolete prose-only guides and assets from `v6.3.2` were replaced by compact surface modules, a zero-dependency Python 3.9+ validation/evaluation engine, and a machine-readable causal failure graph ([graph.json](graph.json)).
 
 ## Dual-Wing Architecture
 
@@ -17,7 +17,14 @@ See [SKILL.md](SKILL.md) for the entrypoint specification.
 - **Mode A — Build (立)**: Durability filter (`model-crutch` vs `compounding`), truncation-surviving discovery and co-located prohibitions, and attribution-backed experience evolution ([references/authoring-and-collection.md](references/authoring-and-collection.md), [references/experience-evolution.md](references/experience-evolution.md)).
 - **Mode B — Prune & Harden (破)**: Failure-trace retro clustering (`engine/retro.py`), code-first net subtraction, execution-backed AutoResearch with hardened anti-essay-illusion gates (`engine/runner.py`, `engine/autoresearch.py`), and causal failure graph coverage ([graph.json](graph.json), [engine/graph_loop.py](engine/graph_loop.py)).
 
-### What's New in `v2.3.0`
+### What's New in `v2.4.0`
+
+- **Engine hardening II** ([engine/transcript_audit.py](engine/transcript_audit.py), [engine/autoresearch.py](engine/autoresearch.py), [engine/harness.py](engine/harness.py), [engine/retro.py](engine/retro.py)): quote-aware shell token state machine catches bare `..`, `$HOME`, and nested `bash -c`/`sh -c` while exempting `awk`/`sed`/`grep` regex args; strict `has_execution_probe is True` and missing-`spread` `NO_ENTRY`; configurable `DOC_SUFFIXES` (e.g. `.id`) for `opened_counts`; `--check-source-completeness` and `(layer, root_cause/plugin)` bucketed dedupe.
+- **Observability, state bounding & anti-self-attestation modules** ([modules/repo.md](modules/repo.md), [modules/automation.md](modules/automation.md), [modules/skill.md](modules/skill.md)): no terminal-state overwrite, unit-consistent single-hop deltas, TTL/orphan-lock GC, narrow `--ensure`/fail-closed IPC, annual cron vs fixed windows, human-approved non-self-attested rule changes, FP/FN fixtures, and three-tier crutch pruning.
+- **Causal graph `2.4`** ([graph.json](graph.json)): 3 new `INV` root causes and 3 guards reach `10/10` coverage with full edge types.
+- **Changelog** ([CHANGELOG.md](CHANGELOG.md)): versioned record of changes.
+
+### v2.3.0 Foundations
 
 - **Dynamic agent-following, schedule expiry & L1→L2 weekly inbox routing** ([modules/automation.md](modules/automation.md)): Keep launch overrides empty with silent owning-agent parity checks, detect expired `once` / `UNTIL=` / fixed-window cron schedules, and funnel non-urgent escalations into a weekly L2 approvals inbox via `handoff` instead of orphan `--chat new --type question` side-chats (with idempotent `--ensure`).
 - **Dual-mode tenant wrappers, lifecycle audits & single-source addressing** ([modules/soul.md](modules/soul.md)): Enforce `.tenant-bin/` wrapper isolation on both `--tenant` and environment tenant IDs, codify N-point bot lifecycle audits (`audit`, `show`, `plan-add`, `plan-pause`), and keep cross-chat addressing, same-agent nesting bans, and `<=1`-hop allowlists in one authoritative root constitution.

@@ -29,6 +29,34 @@ DEFAULT_ALLOWED_MODELS: frozenset[str] = frozenset(
 DOC_SUFFIXES = frozenset({".md", ".txt", ".json", ".py", ".yaml", ".yml", ".toml"})
 
 
+def _normalize_suffixes(raw: object) -> set[str]:
+    out: set[str] = set()
+    if isinstance(raw, str):
+        items = [x.strip() for x in raw.split(",")]
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        items = [str(x).strip() for x in raw]
+    else:
+        return out
+    for item in items:
+        if not item:
+            continue
+        out.add(item if item.startswith(".") else f".{item}")
+    return {s.lower() for s in out}
+
+
+def get_doc_suffixes(
+    config_path: Path | None = None,
+    extra_suffixes: object = None,
+) -> frozenset[str]:
+    """Return default DOC_SUFFIXES extended by config.json, env, and explicit argument."""
+    suffixes = set(DOC_SUFFIXES)
+    cfg = load_local_config(config_path)
+    suffixes |= _normalize_suffixes(cfg.get("doc_suffixes"))
+    suffixes |= _normalize_suffixes(os.environ.get("SKILL_LOOP_DOC_SUFFIXES"))
+    suffixes |= _normalize_suffixes(extra_suffixes)
+    return frozenset(suffixes)
+
+
 def get_allowed_models(config_path: Path | None = None) -> frozenset[str]:
     env_raw = os.environ.get("SKILL_LOOP_ALLOWED_MODELS")
     if env_raw:
@@ -106,10 +134,11 @@ def _build_pi_cmd(
     return cmd
 
 
-def _collect_doc_files(root: Path) -> list[str]:
+def _collect_doc_files(root: Path, suffixes: frozenset[str] | None = None) -> list[str]:
+    active_suffixes = suffixes if suffixes is not None else get_doc_suffixes()
     files: list[str] = []
     for p in sorted(root.rglob("*")):
-        if p.is_file() and p.suffix.lower() in DOC_SUFFIXES:
+        if p.is_file() and p.suffix.lower() in active_suffixes:
             files.append(p.relative_to(root).as_posix())
     return files
 
@@ -127,6 +156,7 @@ def run_pi_trial(
     allowed_models: frozenset[str] | None = None,
     thinking_low_models: frozenset[str] | None = None,
     pi_extension: str | None = None,
+    doc_suffixes: object = None,
     subprocess_runner=subprocess.run,
 ) -> dict:
     cmd = _build_pi_cmd(
@@ -148,7 +178,9 @@ def run_pi_trial(
         all_doc_files: list[str] = []
         if mode == "sandbox" and fixture_dir is not None:
             shutil.copytree(fixture_dir, sandbox_root, dirs_exist_ok=True)
-            all_doc_files = _collect_doc_files(sandbox_root)
+            all_doc_files = _collect_doc_files(
+                sandbox_root, get_doc_suffixes(extra_suffixes=doc_suffixes)
+            )
 
         proc = subprocess_runner(
             cmd,
@@ -207,6 +239,7 @@ def run_replicates(
     timeout: int = 120,
     max_workers: int = 3,
     allowed_models: frozenset[str] | None = None,
+    doc_suffixes: object = None,
     scorer=None,
 ) -> dict:
     """Run n isolated replicates on ONE primary target model and aggregate metrics."""
@@ -227,6 +260,7 @@ def run_replicates(
             tools=tools,
             timeout=timeout,
             allowed_models=allow,
+            doc_suffixes=doc_suffixes,
         )
         trial["replicate"] = idx
         if scorer is not None:

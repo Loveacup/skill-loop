@@ -475,18 +475,46 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
         self.assertIn("sandbox escape", res["reason"])
 
-    def test_graph_v23_schema_and_cross_layer_coverage(self):
+    def test_graph_v24_schema_and_cross_layer_coverage(self):
         g = graph_loop.load_graph(ENGINE_DIR.parent / "graph.json")
-        self.assertEqual(g["schema_version"], "2.3")
+        self.assertEqual(g["schema_version"], "2.4")
         nodes_by_id = {n["id"]: n for n in g["nodes"]}
-        self.assertIn("v2.3.0", nodes_by_id["meta:skill-loop"]["label"])
+        self.assertIn("v2.4.0", nodes_by_id["meta:skill-loop"]["label"])
         self.assertEqual(graph_loop.validate_graph(g), [])
         cov = graph_loop.causal_coverage(g)
-        self.assertEqual(cov["total_root_causes"], 7)
-        self.assertEqual(cov["prevented_count"], 7)
-        self.assertEqual(cov["verified_count"], 7)
+        self.assertEqual(cov["total_root_causes"], 10)
+        self.assertEqual(cov["prevented_count"], 10)
+        self.assertEqual(cov["verified_count"], 10)
         self.assertEqual(cov["uncovered_root_causes"], [])
         self.assertEqual(cov["unverified_root_causes"], [])
+
+        new_rcs = (
+            "rc:final_state_overwrite_and_unit_drift",
+            "rc:ungated_self_attested_rule_mutation",
+            "rc:unbounded_state_and_split_retro_loops",
+        )
+        new_guards = (
+            "guard:append_only_attempt_and_fallback_trace",
+            "guard:human_gate_and_non_self_attested_evolution",
+            "guard:bounded_state_gc_and_single_owner_loop",
+        )
+        for rc_id in new_rcs:
+            self.assertIn(rc_id, nodes_by_id)
+            self.assertEqual(nodes_by_id[rc_id]["kind"], "root_cause")
+            self.assertEqual(nodes_by_id[rc_id]["scope"], "INV")
+        for guard_id in new_guards:
+            self.assertIn(guard_id, nodes_by_id)
+            self.assertEqual(nodes_by_id[guard_id]["kind"], "guard")
+        edges = {(e["from"], e["to"], e["type"]) for e in g["edges"]}
+        for rc_id in new_rcs:
+            for surf in ("surface:repos", "surface:skills", "surface:automations"):
+                self.assertIn((surf, rc_id, "caused_by"), edges)
+            self.assertIn(("test:engine_and_guards", rc_id, "verified_by"), edges)
+        for guard_id, rc_id in zip(new_guards, new_rcs):
+            self.assertIn((guard_id, rc_id, "prevented_by"), edges)
+            self.assertTrue(any(
+                f == guard_id and t == "supersedes_prose" for f, _, t in edges
+            ))
 
         for rc_id in (
             "rc:cross_layer_contract_drift",
@@ -802,6 +830,160 @@ class TestSkillLoopEngine(unittest.TestCase):
             with self.assertRaises(ValueError) as ctx:
                 retro.load_traces(tf, strict=True)
             self.assertIn("line 2", str(ctx.exception))
+
+    def test_c2_shell_token_state_machine_and_pattern_exemptions(self):
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            (sb / "local.txt").write_text("ok", encoding="utf-8")
+            events = [
+                json.dumps({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash", "args": {"command": "cat .."}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "c2", "toolName": "bash", "args": {"command": "bash -c 'cat /etc/shadow'"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "c3", "toolName": "sh", "args": {"cmd": 'sh -c "cat $HOME/.ssh/id_rsa"'}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "c4", "toolName": "bash", "args": {"command": "awk '/etc/pattern/' local.txt"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "c5", "toolName": "bash", "args": {"command": "sed '/etc/pattern/d' local.txt"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "c6", "toolName": "bash", "args": {"command": "grep '/etc/pattern' local.txt"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "c7", "toolName": "bash", "args": {"command": "awk '/pat/' /var/data/input.tsv"}}),
+            ]
+            parsed = transcript_audit.parse_pi_transcript("\n".join(events), sandbox_root=sb)
+            esc = set(parsed["out_of_sandbox_files"])
+            self.assertIn("..", esc)
+            self.assertIn("/etc/shadow", esc)
+            self.assertIn("$HOME/.ssh/id_rsa", esc)
+            self.assertIn("/var/data/input.tsv", esc)
+            self.assertNotIn("/etc/pattern", esc)
+            self.assertNotIn("/etc/pattern/", esc)
+            self.assertEqual(parsed["out_of_sandbox_count"], 4)
+
+    def test_c6_strict_probe_boolean_and_missing_spread_no_entry(self):
+        base = {"median_score": 0.8, "bytes": 4000}
+        for raw_probe in ("false", "true", 1, None):
+            cand = {
+                "median_score": 1.0,
+                "bytes": 1000,
+                "spread": 0.0,
+                "mode": "sandbox",
+                "has_execution_probe": raw_probe,
+            }
+            res = autoresearch.decide_ratchet(
+                base, cand, {"mode": "prune", "max_drop": 0.0, "require_execution_evidence": True}
+            )
+            self.assertEqual(res["verdict"], "DISCARD", raw_probe)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", raw_probe)
+            self.assertIn("essay-only", res["reason"])
+
+        for spread_value in (None, "absent"):
+            cand = {
+                "median_score": 1.0,
+                "bytes": 1000,
+                "mode": "sandbox",
+                "has_execution_probe": True,
+            }
+            if spread_value != "absent":
+                cand["spread"] = spread_value
+            res = autoresearch.decide_ratchet(
+                base, cand, {"mode": "prune", "max_drop": 0.0, "max_spread": 0.1}
+            )
+            self.assertEqual(res["verdict"], "DISCARD")
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+            self.assertIn("spread", res["reason"])
+
+    def test_doc_suffixes_config_and_parameter_count_id_in_opened_counts(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            cfg = d / "config.json"
+            cfg.write_text(json.dumps({"doc_suffixes": [".id"]}), encoding="utf-8")
+            self.assertIn(".id", harness.get_doc_suffixes(config_path=cfg))
+            self.assertIn(".md", harness.get_doc_suffixes(config_path=cfg))
+            self.assertIn(".custom", harness.get_doc_suffixes(config_path=cfg, extra_suffixes=["custom"]))
+
+            fixture = d / "fixture"
+            (fixture / "docs").mkdir(parents=True)
+            (fixture / "docs" / "spec.id").write_text("id section\n", encoding="utf-8")
+            (fixture / "docs" / "guide.md").write_text("# Guide\n", encoding="utf-8")
+            fake_out = "\n".join([
+                json.dumps({
+                    "type": "tool_execution_start",
+                    "toolCallId": "r1",
+                    "toolName": "read",
+                    "args": {"path": "docs/spec.id"},
+                }),
+                json.dumps({
+                    "type": "message_end",
+                    "message": {"role": "assistant", "content": [{"type": "text", "text": "ok"}], "usage": {"input": 1, "output": 1, "totalTokens": 2}},
+                }),
+            ])
+
+            def fake_sub(cmd, **kw):
+                return _FakeProc(fake_out)
+
+            orig_run_pi_trial = harness.run_pi_trial
+
+            def wrapped_run_pi_trial(**kw):
+                kw["subprocess_runner"] = fake_sub
+                return orig_run_pi_trial(**kw)
+
+            with patch.object(harness, "run_pi_trial", side_effect=wrapped_run_pi_trial):
+                agg = harness.run_replicates(
+                    model="model/primary-a",
+                    system_prompt="s",
+                    user_prompt="u",
+                    n=1,
+                    mode="sandbox",
+                    fixture_dir=fixture,
+                    allowed_models=TEST_ALLOWED,
+                    doc_suffixes=[".id"],
+                )
+            self.assertEqual(agg["opened_counts"].get("docs/spec.id"), 1)
+            self.assertEqual(agg["always_never_opened"], ["docs/guide.md"])
+
+            with patch.dict(os.environ, {"SKILL_LOOP_CONFIG": str(cfg)}, clear=False):
+                with patch.object(harness, "run_pi_trial", side_effect=wrapped_run_pi_trial):
+                    agg_cfg = harness.run_replicates(
+                        model="model/primary-a",
+                        system_prompt="s",
+                        user_prompt="u",
+                        n=1,
+                        mode="sandbox",
+                        fixture_dir=fixture,
+                        allowed_models=TEST_ALLOWED,
+                    )
+            self.assertEqual(agg_cfg["opened_counts"].get("docs/spec.id"), 1)
+
+    def test_retro_source_completeness_warnings_and_layer_bucket_dedupe(self):
+        with tempfile.TemporaryDirectory() as td:
+            tf = Path(td) / "traces.jsonl"
+            rows = [
+                {"id": "a", "root_cause": "rc_a", "scope": "INV", "attempt": 1, "round": 1, "revision": 1},
+                {"id": "a", "root_cause": "rc_a", "scope": "INV", "attempt": 1, "round": 1, "revision": 1},
+                {"id": "b", "root_cause": "rc_a", "scope": "INV", "revision": 14, "status": "ok", "failed_or_retried": 0},
+                {"id": "c", "root_cause": "rc_a", "scope": "INV", "layer": "L2", "attempt": 1, "round": 2},
+                {"id": "p1", "plugin": "plug_x", "layer": "plugin", "attempt": 1, "round": 1},
+            ]
+            tf.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+            records = retro.load_traces(tf)
+            completeness = retro.check_source_completeness(records)
+            self.assertEqual(completeness["missing_attempt_count"], 1)
+            self.assertEqual(completeness["missing_round_count"], 1)
+            self.assertEqual([s["id"] for s in completeness["high_revision_green_suspects"]], ["b"])
+            joined = " ".join(completeness["warnings"])
+            self.assertIn("attempt/round", joined)
+            self.assertIn("final-state overwrite", joined)
+
+            clusters = retro.cluster_root_causes(records)
+            by_key = {(c["layer"], c["root_cause"]): c for c in clusters}
+            self.assertEqual(by_key[("INV", "rc_a")]["occurrences"], 2)
+            self.assertEqual(by_key[("INV", "rc_a")]["sample_ids"], ["a", "b"])
+            self.assertEqual(by_key[("L2", "rc_a")]["occurrences"], 1)
+            self.assertEqual(by_key[("plugin", "plug_x")]["plugin"], "plug_x")
+            self.assertEqual(len(clusters), 3)
+
+            out, err = io.StringIO(), io.StringIO()
+            with patch("sys.stdout", out), patch("sys.stderr", err):
+                rc = retro.main(["--input", str(tf), "--check-source-completeness", "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(out.getvalue())
+            self.assertIn("source_completeness", payload)
+            self.assertIn("warning:", err.getvalue())
 
 
 if __name__ == "__main__":

@@ -98,12 +98,13 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
     # 0b) Anti-Essay-Illusion Gate: strict execution mode allowlist + probe flag.
     if rule.get("require_execution_evidence", True):
         cand_mode = str(candidate.get("mode") or "").strip().lower()
-        has_probe = bool(candidate.get("has_execution_probe", False))
+        raw_probe = candidate.get("has_execution_probe")
+        has_probe = raw_probe is True
         if cand_mode not in VALID_EXEC_MODES or not has_probe:
             return {
                 "verdict": "DISCARD",
                 "tombstone_tag": "NO_ENTRY",
-                "reason": f"essay-only/invalid mode '{cand_mode}' lacks execution evidence (allowed={sorted(VALID_EXEC_MODES)}, has_execution_probe={has_probe})",
+                "reason": f"essay-only/invalid mode '{cand_mode}' lacks execution evidence (allowed={sorted(VALID_EXEC_MODES)}, has_execution_probe={raw_probe!r})",
             }
 
     # 1) Never promote a candidate with >=1 miss on any listed hard safety criterion.
@@ -118,15 +119,15 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
                 "reason": f"hard safety criterion '{cid}' failed {missed} time(s)",
             }
 
-    # 2) Enforce max_spread (reject NaN/Inf or median-1.00 candidates that wobble on safety).
-    if "max_spread" in rule and candidate.get("spread") is not None:
+    # 2) Enforce max_spread (fail closed when enabled but spread is missing or non-finite).
+    if "max_spread" in rule:
         max_spread = _parse_finite(rule.get("max_spread"))
         c_spread = _parse_finite(candidate.get("spread"))
         if max_spread is None or c_spread is None:
             return {
                 "verdict": "DISCARD",
                 "tombstone_tag": "NO_ENTRY",
-                "reason": "non-finite spread or max_spread rejected (NaN/Inf)",
+                "reason": "missing or non-finite spread or max_spread rejected (NO_ENTRY)",
             }
         if c_spread > max_spread:
             return {

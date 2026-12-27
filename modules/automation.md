@@ -28,3 +28,9 @@ Before waking an LLM on a recurring schedule, push every deterministic gate into
 - **Dynamic agent-following parity**: Keep automation launch overrides (`launchSetup` / explicit model pins) empty so jobs dynamically follow the owning agent's current runtime; verify resolved runtime parity silently against the owning agent without hardcoding volatile model IDs.
 - **Expired schedule sweeps**: Automatically flag enabled one-shot (`once`) automations past `by + grace`, expired `UNTIL=` rules, and fixed calendar-window cron schedules whose end date has elapsed.
 - **L1→L2 two-tier weekly inbox routing**: Route routine operational triage through a weekly L1 ops inbox that silences healthy noise and forwards non-urgent escalations into a single weekly L2 approvals inbox via `handoff` (rather than spawning orphan `--chat new --type question` side-chats on every alert). Provide an idempotent `--ensure` mode (create only missing/closed pointers) alongside scheduled `--rotate` and dual-pointer `--check`.
+
+## 6. `--ensure` Boundaries, Fixed Windows & Cutover Hygiene (v2.4)
+- **`--ensure` rebuilds only confirmed absence/closure**: Recreate a pointer/thread only when the target is explicitly missing or closed; fail closed (abort, never duplicate-create) on IPC timeout, network error, or unknown state.
+- **Annual 5-field cron vs fixed windows**: Parse 5-field cron correctly for annual/rare schedules, and evaluate date-bounded fixed windows separately so expired fixed-window jobs are flagged while annual schedules are not.
+- **Informational links vs blocking dependencies**: Separate informational references (e.g. item links) from blocking `waitsOn` dependencies; only blocking dependencies fail when the target item is closed.
+- **Stale cutover/rollback directory TTL sweeps**: Periodically inspect cutover/rollback directories with TTL and prune unreferenced stale snapshots so disk space does not rot silently.

@@ -16,3 +16,8 @@ Every skill package must pass deterministic checks before review or release:
 - **Audit `opened` vs `never_opened` across ALL target surfaces**: A reference file unopened on Surface A may be opened 3/3 on Surface B. Test every intended surface before pruning shared references.
 - **Block sandbox escape**: Any trial reading files outside its isolated fixture (`out_of_sandbox_reads > 0`) invalidates promotion (`NO_ENTRY`) and taints discriminative power (`LEAK_TAINTED`).
 - When moving prose out of `SKILL.md`, keep standard `[label](references/file.md)` links so progressive disclosure stays discoverable and verifiable.
+
+## 3. Anti-Self-Attestation, Fixtures & Crutch Pruning (v2.4)
+- **No black-box/long-feedback self-attested mutations**: Reject empty `runs=[]` integer self-reports and unsigned `owner` bypasses; changes to live rules require explicit human approval with evidence-bound receipts.
+- **Positive/negative FP/FN fixtures & single-source enums**: Every gate, regex, or enum change ships paired true-positive and true-negative regression fixtures (including honest-gap disclosure contexts), and all state enums live in one shared source constant.
+- **Three-tier crutch pruning**: Route each crutch by tier — negative-benefit crutches are deleted, replay-provable crutches require an offline replay proof/test, and process crutches require `n=3` cross-family blind review before removal.

@@ -4,11 +4,11 @@
 
 面向 Agent Skills 与代理指令（`SKILL.md`、`AGENTS.md`、`SOUL.md`、自动化任务、分层记忆与代码仓库）的可移植编撰、审计、精简与演进内核。
 
-仓库地址：[https://github.com/Loveacup/skill-loop](https://github.com/Loveacup/skill-loop)
+仓库地址：[https://github.com/Loveacup/skill-loop](https://github.com/Loveacup/skill-loop) · [变更日志](CHANGELOG.md)
 
 ## 从 `skill-authoring` 演进
 
-`skill-loop`（`v2.3.0`）保留完整 Git 历史，由 `Loveacup/skill-authoring`（`v6.3.2`）演进而来，收敛为更精炼、代码优先、可自检的双翼结构。旧版 `v6.3.2` 中偏文档化的冗余说明与资源已替换为紧凑的领域模块、零依赖 Python 3.9+ 校验与评测引擎，以及机器可读的因果失效图（[graph.json](graph.json)）。
+`skill-loop`（`v2.4.0`）保留完整 Git 历史，由 `Loveacup/skill-authoring`（`v6.3.2`）演进而来，收敛为更精炼、代码优先、可自检的双翼结构。旧版 `v6.3.2` 中偏文档化的冗余说明与资源已替换为紧凑的领域模块、零依赖 Python 3.9+ 校验与评测引擎，以及机器可读的因果失效图（[graph.json](graph.json)）。
 
 ## 双翼架构
 
@@ -17,7 +17,14 @@
 - **Mode A — 立（Build）**：耐久性过滤（区分短期 `model-crutch` 与长期 `compounding` 资产）、抗截断发现与同位约束（硬禁令不藏入窄标签子文档），以及基于归因隔离的经验演进（[references/authoring-and-collection.md](references/authoring-and-collection.md)、[references/experience-evolution.md](references/experience-evolution.md)）。
 - **Mode B — 破（Prune & Harden）**：基于真实失败轨迹的复盘聚类（`engine/retro.py`）、代码优先的净减法重构、带强化反论文幻觉门禁的执行型 AutoResearch（`engine/runner.py`、`engine/autoresearch.py`），以及因果失效图覆盖校验（[graph.json](graph.json)、[engine/graph_loop.py](engine/graph_loop.py)）。
 
-### `v2.3.0` 新增契约与加固
+### `v2.4.0` 新增契约与加固
+
+- **引擎二轮加固**（[engine/transcript_audit.py](engine/transcript_audit.py)、[engine/autoresearch.py](engine/autoresearch.py)、[engine/harness.py](engine/harness.py)、[engine/retro.py](engine/retro.py)）：引号感知 shell token 状态机检出裸 `..`、`$HOME` 与嵌套 `bash -c`/`sh -c`，并豁免 `awk`/`sed`/`grep` 非路径正则参数；严格 `has_execution_probe is True` 与缺失 `spread` 的 `NO_ENTRY`；`DOC_SUFFIXES` 可由参数/配置扩展（如 `.id`）计入 `opened_counts`；新增 `--check-source-completeness` 与按 `(layer, root_cause/plugin)` 分桶去重。
+- **可观测性、有界状态与反自证模块**（[modules/repo.md](modules/repo.md)、[modules/automation.md](modules/automation.md)、[modules/skill.md](modules/skill.md)）：禁终态覆写、单跳差值统一单位、TTL/孤儿锁回收、`--ensure` 窄重建与 IPC 闭锁、年度 cron 对固定窗口、人工审批活规则、正负夹具与三档拐杖剪枝。
+- **因果图 `2.4`**（[graph.json](graph.json)）：新增 3 个 `INV` 根因与 3 个守卫，达到 `10/10` 覆盖与全边类型。
+- **变更日志**（[CHANGELOG.md](CHANGELOG.md)）：按版本留痕。
+
+### `v2.3.0` 基础契约
 
 - **动态跟随、过期巡检与 L1→L2 双级周收件箱**（[modules/automation.md](modules/automation.md)）：保持启动覆盖项为空并与所属代理运行时静默对账；自动检出过期 `once` / `UNTIL=` / 固定日期窗口 cron 规则；非紧急升级改用 `handoff` 汇总入单一周度 L2 待批箱（消除孤儿 `--chat new --type question` 旁聊，支持幂等 `--ensure`）。
 - **双态租户隔离包装、生命周期体检与单源寻址**（[modules/soul.md](modules/soul.md)）：共享多租户席位 `.tenant-bin/` 同时尊重 `--tenant` 与环境变量租户 ID（冲突即拒绝）；固化 N 点生命周期审计与 `plan-add`/`plan-pause` 干跑清单；跨聊寻址、禁同席套娃与 `<=1` 跳直呼白名单收敛于单一根正本。
