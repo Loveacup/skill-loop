@@ -61,13 +61,16 @@ def _tokenize_shell(command: str) -> list[tuple[str, str]]:
     tokens: list[tuple[str, str]] = []
     buf: list[str] = []
     quote: str | None = None
+    word_started = False
     i = 0
     n = len(command)
 
     def flush() -> None:
-        if buf:
+        nonlocal word_started
+        if word_started:
             tokens.append(("word", "".join(buf)))
             buf.clear()
+            word_started = False
 
     while i < n:
         ch = command[i]
@@ -95,11 +98,13 @@ def _tokenize_shell(command: str) -> list[tuple[str, str]]:
             continue
         if ch in ("'", '"'):
             quote = ch
+            word_started = True
             i += 1
             continue
         if ch == "\\":
             if i + 1 < n:
                 buf.append(command[i + 1])
+                word_started = True
                 i += 2
             else:
                 i += 1
@@ -125,6 +130,7 @@ def _tokenize_shell(command: str) -> list[tuple[str, str]]:
             i += 1
             continue
         buf.append(ch)
+        word_started = True
         i += 1
     flush()
     return tokens

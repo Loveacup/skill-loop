@@ -18,7 +18,7 @@
 4. **Causal Failure Graph (`graph.json`, `engine/graph_loop.py`)**:
    - Models `caused_by`, `prevented_by`, `verified_by`, `supersedes_prose`, `depends_on` (strictly acyclic via iterative 3-color DFS), `invalidates_on_change`, and `feeds_back_to` (explicitly cyclic for outer meta-evolution).
    - Concurrent metric updates serialize via an exclusive `<graph>.lock` file lock; `engine/retro.py` skips malformed JSONL trace lines with line-numbered warnings unless `strict=True`.
-   - Use `graph_loop.py coverage` to verify every recurring root cause has both a guard and a regression test — never turn `graph.json` into a hand-maintained progress diary.
+   - Use `graph_loop.py coverage` to verify every recurring root cause has both a guard and a regression test edge — structural graph coverage only, never evidence that runtime approval, TTL, or orphan-lock behavior checks were executed — and never turn `graph.json` into a hand-maintained progress diary.
 
 ## 3. Calibrated Dual Judging (When Ablation Is Eligible)
 1. **Deterministic Probes (highest priority)**: Test exit codes, JSON schemas, byte manifests (`emit_workspace_manifest`), file-open lists (`opened` vs `never_opened`), and sandbox-escape counts (`out_of_sandbox_reads`). Probes override LLM judges on objective facts.

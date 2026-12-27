@@ -169,7 +169,7 @@ def cluster_root_causes(
 
 def _record_is_all_green(rec: dict[str, Any]) -> bool:
     status = rec.get("status", rec.get("state", rec.get("result", rec.get("outcome"))))
-    if status is not None and str(status).strip().lower() not in GREEN_TERMINAL_STATES:
+    if status is None or str(status).strip().lower() not in GREEN_TERMINAL_STATES:
         return False
     for key in FAILURE_TRACE_KEYS:
         val = rec.get(key)

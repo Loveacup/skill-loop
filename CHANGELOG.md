@@ -16,8 +16,8 @@ All notable changes to `skill-loop` are documented in this file.
 - `modules/skill.md`: ban empty `runs=[]`/unsigned-owner self-attested live-rule mutation (human approval required), require paired FP/FN fixtures plus single-source enums, and tier crutch pruning into delete / offline replay proof / `n=3` cross-family blind review.
 
 ### Causal graph and tests
-- `graph.json`: schema `2.4` adds 3 `INV` root causes and 3 guards (`10/10` covered) with `caused_by`, `prevented_by`, `verified_by`, and `supersedes_prose` edges.
-- `engine/test_engine.py`: offline positive/negative fixtures for shell escapes and grep/awk exemptions, strict probe/spread gates, suffix extension, source completeness and bucketing, and graph `2.4` coverage.
+- `graph.json`: schema `2.4` adds 3 `INV` root causes and 3 guards (`10/10` root-cause graph coverage via `prevented_by`/`verified_by` edges — structural mapping only, not evidence that runtime human approval, TTL, or orphan-lock checks were executed or signed off) with `caused_by`, `prevented_by`, `verified_by`, and `supersedes_prose` edges.
+- `engine/test_engine.py`: offline positive/negative fixtures for shell escapes (including explicit empty quoted grep patterns) and grep/awk exemptions, strict probe/spread gates, suffix extension, source completeness (status-aware) and bucketing, and graph `2.4` structural coverage assertions.
 
 ## [2.3.0] - 2025-12-25
 

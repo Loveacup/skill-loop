@@ -21,7 +21,7 @@
 
 - **引擎二轮加固**（[engine/transcript_audit.py](engine/transcript_audit.py)、[engine/autoresearch.py](engine/autoresearch.py)、[engine/harness.py](engine/harness.py)、[engine/retro.py](engine/retro.py)）：引号感知 shell token 状态机检出裸 `..`、`$HOME` 与嵌套 `bash -c`/`sh -c`，并豁免 `awk`/`sed`/`grep` 非路径正则参数；严格 `has_execution_probe is True` 与缺失 `spread` 的 `NO_ENTRY`；`DOC_SUFFIXES` 可由参数/配置扩展（如 `.id`）计入 `opened_counts`；新增 `--check-source-completeness` 与按 `(layer, root_cause/plugin)` 分桶去重。
 - **可观测性、有界状态与反自证模块**（[modules/repo.md](modules/repo.md)、[modules/automation.md](modules/automation.md)、[modules/skill.md](modules/skill.md)）：禁终态覆写、单跳差值统一单位、TTL/孤儿锁回收、`--ensure` 窄重建与 IPC 闭锁、年度 cron 对固定窗口、人工审批活规则、正负夹具与三档拐杖剪枝。
-- **因果图 `2.4`**（[graph.json](graph.json)）：新增 3 个 `INV` 根因与 3 个守卫，达到 `10/10` 覆盖与全边类型。
+- **因果图 `2.4`**（[graph.json](graph.json)）：新增 3 个 `INV` 根因与 3 个守卫，达到 `10/10` 图结构根因覆盖（仅守卫/测试边映射，不代表已执行或签批人工审批、TTL、孤锁等运行时行为检查）与全边类型。
 - **变更日志**（[CHANGELOG.md](CHANGELOG.md)）：按版本留痕。
 
 ### `v2.3.0` 基础契约
@@ -31,7 +31,7 @@
 - **记忆结构守卫、弹性棘轮与等待队列卫生**（[modules/memory.md](modules/memory.md)）：强制标准头、事实 `YYYY-MM-DD` 日期前缀、退役架构禁用扫描、扩展临时战报正则（豁免 `<=180` 字短指针）、收紧舰队字节棘轮上限，并检出超 48h 无活跃触发器的陈旧 `waiting` 与指向已关闭事项的失效 `waitsOn`。
 - **全非二进制隐私扫描与等号参数匹配**（[modules/skill.md](modules/skill.md)、[scripts/check.py](scripts/check.py)）：便携隐私扫描改为检查全部非二进制文件（前 8 KB 不含 `b"\x00"`），不再局限于窄后缀白名单；路由静态检查同时覆盖 `--to bot:` 与 `--to=bot:`。
 - **引擎五项压测加固**（[modules/repo.md](modules/repo.md)、[engine/transcript_audit.py](engine/transcript_audit.py)）：展开 `~`（未展开 `~user` 判越界）并审计 `bash`/`sh` 命令与重定向路径；`decide_ratchet()` 拒绝 `NaN`/`Inf` 并改为严格执行模式白名单；`validate_graph()` 改用迭代三色显式栈 DFS（实测 5,000 节点链与环无栈溢出）并为 `update_node_metrics()` 加 `<graph>.lock` 排他文件锁；`retro.load_traces()` 默认带行号告警跳过畸形 JSONL（`strict=True` 抛错）。
-- **因果图与离线测试扩展**（[graph.json](graph.json)、[engine/test_engine.py](engine/test_engine.py)）：Schema 升级至 `2.3`，7/7 根因全量绑定代码守卫与回归测试。
+- **因果图与离线测试扩展**（[graph.json](graph.json)、[engine/test_engine.py](engine/test_engine.py)）：Schema 升至 `2.3`，7/7 根因在图结构上映射到守卫/测试节点。
 
 ## 快速验证（零依赖 Python 3.9+）
 

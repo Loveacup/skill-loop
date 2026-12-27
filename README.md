@@ -21,7 +21,7 @@ See [SKILL.md](SKILL.md) for the entrypoint specification.
 
 - **Engine hardening II** ([engine/transcript_audit.py](engine/transcript_audit.py), [engine/autoresearch.py](engine/autoresearch.py), [engine/harness.py](engine/harness.py), [engine/retro.py](engine/retro.py)): quote-aware shell token state machine catches bare `..`, `$HOME`, and nested `bash -c`/`sh -c` while exempting `awk`/`sed`/`grep` regex args; strict `has_execution_probe is True` and missing-`spread` `NO_ENTRY`; configurable `DOC_SUFFIXES` (e.g. `.id`) for `opened_counts`; `--check-source-completeness` and `(layer, root_cause/plugin)` bucketed dedupe.
 - **Observability, state bounding & anti-self-attestation modules** ([modules/repo.md](modules/repo.md), [modules/automation.md](modules/automation.md), [modules/skill.md](modules/skill.md)): no terminal-state overwrite, unit-consistent single-hop deltas, TTL/orphan-lock GC, narrow `--ensure`/fail-closed IPC, annual cron vs fixed windows, human-approved non-self-attested rule changes, FP/FN fixtures, and three-tier crutch pruning.
-- **Causal graph `2.4`** ([graph.json](graph.json)): 3 new `INV` root causes and 3 guards reach `10/10` coverage with full edge types.
+- **Causal graph `2.4`** ([graph.json](graph.json)): 3 new `INV` root causes and 3 guards reach `10/10` structural root-cause coverage (guard/test edges only; this does not assert that runtime human approval, TTL, or orphan-lock behavior checks were executed or signed off) with full edge types.
 - **Changelog** ([CHANGELOG.md](CHANGELOG.md)): versioned record of changes.
 
 ### v2.3.0 Foundations
@@ -31,7 +31,7 @@ See [SKILL.md](SKILL.md) for the entrypoint specification.
 - **Memory schema guards, elastic ratchets & wait-queue hygiene** ([modules/memory.md](modules/memory.md)): Enforce standard headers, leading `YYYY-MM-DD` dates, retired-architecture bans, expanded ephemeral-report regexes (with `<=180`-char pointer exemptions), tightening fleet byte ratchets, and detection of stale `waiting` items (>48h without active trigger) and dead `waitsOn` dependencies.
 - **Full non-binary privacy scanning & CLI equals-form lints** ([modules/skill.md](modules/skill.md), [scripts/check.py](scripts/check.py)): Scan EVERY non-binary file (`b"\x00"`-free) instead of a narrow extension allowlist, and match `--to=bot:` alongside `--to bot:`.
 - **Engine stress-hardening** ([modules/repo.md](modules/repo.md), [engine/](engine/transcript_audit.py)): Expand `~`/`~user` and parse `bash`/`sh` commands and redirections for sandbox escapes; reject `NaN`/`Inf` scores and non-allowlist execution modes in `decide_ratchet()`; switch `validate_graph()` to iterative 3-color explicit-stack DFS (tested on 5,000-node chains/cycles) with exclusive `<graph>.lock` file locking on `update_node_metrics()`; skip malformed JSONL trace lines with line-numbered warnings by default (`strict=True` raises).
-- **Expanded causal graph & tests** ([graph.json](graph.json), [engine/test_engine.py](engine/test_engine.py)): Schema `2.3` tracks 7/7 root causes fully covered by executable guards and regression tests.
+- **Expanded causal graph & tests** ([graph.json](graph.json), [engine/test_engine.py](engine/test_engine.py)): Schema `2.3` maps 7/7 root causes to guard/test nodes (graph structural coverage).
 
 ## Quick Verification (Zero-Dependency Python 3.9+)
 

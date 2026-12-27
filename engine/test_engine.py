@@ -985,6 +985,60 @@ class TestSkillLoopEngine(unittest.TestCase):
             self.assertIn("source_completeness", payload)
             self.assertIn("warning:", err.getvalue())
 
+    def test_c2_empty_quoted_grep_pattern_preserves_following_file(self):
+        toks = transcript_audit._tokenize_shell('grep "" \'\' ../sample.txt')
+        self.assertEqual(
+            toks,
+            [("word", "grep"), ("word", ""), ("word", ""), ("word", "../sample.txt")],
+        )
+        for cmd in ('grep "" ../sample.txt', "grep '' ../sample.txt", "grep x ../sample.txt"):
+            self.assertIn("../sample.txt", transcript_audit._extract_shell_path_candidates(cmd), cmd)
+        for cmd in ('grep "" local.txt', "grep '' local.txt", "grep x local.txt"):
+            self.assertEqual(transcript_audit._extract_shell_path_candidates(cmd), [], cmd)
+        for cmd in (
+            "grep '/etc/pattern' local.txt",
+            "awk '/etc/pattern/' local.txt",
+            "sed '/etc/pattern/d' local.txt",
+        ):
+            self.assertEqual(transcript_audit._extract_shell_path_candidates(cmd), [], cmd)
+
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            (sb / "local.txt").write_text("ok", encoding="utf-8")
+            events = [
+                json.dumps({"type": "tool_execution_start", "toolCallId": "e1", "toolName": "bash", "args": {"command": 'grep "" ../sample.txt'}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "e2", "toolName": "bash", "args": {"command": "grep '' ../sample.txt"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "e3", "toolName": "bash", "args": {"command": "grep x ../sample.txt"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "e4", "toolName": "bash", "args": {"command": 'grep "" local.txt'}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "e5", "toolName": "bash", "args": {"command": "grep '' /var/data.txt"}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "e6", "toolName": "bash", "args": {"command": "bash -c \"grep '' ../nested.txt\""}}),
+                json.dumps({"type": "tool_execution_start", "toolCallId": "e7", "toolName": "bash", "args": {"command": "grep '/etc/pattern' local.txt"}}),
+            ]
+            parsed = transcript_audit.parse_pi_transcript("\n".join(events), sandbox_root=sb)
+            self.assertEqual(
+                parsed["out_of_sandbox_files"],
+                ["../nested.txt", "../sample.txt", "/var/data.txt"],
+            )
+            self.assertNotIn("local.txt", parsed["out_of_sandbox_files"])
+            self.assertNotIn("/etc/pattern", parsed["out_of_sandbox_files"])
+
+    def test_retro_completeness_unknown_status_not_green_and_explicit_failure(self):
+        rows = [
+            {"id": "no-status", "revision": 5, "attempt": 1, "round": 1, "root_cause": "rc_a"},
+            {"id": "unknown-status", "revision": 5, "attempt": 1, "round": 1, "status": "weird", "root_cause": "rc_a"},
+            {"id": "explicit-failure", "revision": 5, "attempt": 1, "round": 1, "status": "ok", "failed_or_retried": 1, "root_cause": "rc_a"},
+            {"id": "all-green", "revision": 5, "attempt": 1, "round": 1, "status": "done", "failed_or_retried": 0, "recoveries": 0, "root_cause": "rc_a"},
+        ]
+        completeness = retro.check_source_completeness(rows)
+        self.assertEqual(completeness["missing_attempt_count"], 0)
+        self.assertEqual(completeness["missing_round_count"], 0)
+        self.assertEqual(
+            [s["id"] for s in completeness["high_revision_green_suspects"]],
+            ["all-green"],
+        )
+        self.assertEqual(len(completeness["warnings"]), 1)
+        self.assertIn("all-green", completeness["warnings"][0])
+
 
 if __name__ == "__main__":
     unittest.main()
