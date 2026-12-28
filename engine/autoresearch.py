@@ -71,7 +71,59 @@ def _parse_finite(value: object) -> float | None:
     return num if math.isfinite(num) else None
 
 
+def _strict_nonneg_int(value: object) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _strict_positive_int(value: object) -> bool:
+    return type(value) is int and value >= 1
+
+
+def _strict_rate(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if isinstance(value, float):
+        return math.isfinite(value) and 0.0 <= value <= 1.0
+    return 0 <= value <= 1
+
+
 def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
+    # Fail-closed validation for optional loss and contrary-case gates.
+    if "max_losses" in rule:
+        max_losses = rule.get("max_losses")
+        paired_losses = candidate.get("paired_losses")
+        if not _strict_nonneg_int(max_losses) or not _strict_nonneg_int(paired_losses):
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "NO_ENTRY",
+                "reason": (
+                    "invalid max_losses/paired_losses "
+                    f"(max_losses={max_losses!r}, paired_losses={paired_losses!r}; "
+                    "strict non-negative ints required)"
+                ),
+            }
+    if rule.get("require_contrary_case") is True:
+        total = candidate.get("contrary_cases_total")
+        passed = candidate.get("contrary_cases_passed")
+        if not _strict_positive_int(total):
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "NO_ENTRY",
+                "reason": (
+                    "invalid contrary_cases_total "
+                    f"({total!r}; strict int >=1 required)"
+                ),
+            }
+        if type(passed) is not int or passed < 0 or passed > total:
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "NO_ENTRY",
+                "reason": (
+                    "invalid contrary_cases_passed "
+                    f"({passed!r}; strict int in 0..{total} required)"
+                ),
+            }
+
     mode = rule.get("mode", "optimize")
     b_score = _parse_finite(baseline.get("median_score"))
     c_score = _parse_finite(candidate.get("median_score"))
@@ -83,6 +135,29 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
         }
     b_bytes = int(baseline["bytes"])
     c_bytes = int(candidate["bytes"])
+
+    if "max_losses" in rule and candidate["paired_losses"] > rule["max_losses"]:
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "KEEP_BASE",
+            "reason": (
+                f"paired_losses {candidate['paired_losses']} exceeds "
+                f"max_losses={rule['max_losses']}"
+            ),
+        }
+    if (
+        rule.get("require_contrary_case") is True
+        and candidate["contrary_cases_passed"] < candidate["contrary_cases_total"]
+    ):
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "KEEP_BASE",
+            "reason": (
+                "contrary cases passed "
+                f"{candidate['contrary_cases_passed']}/{candidate['contrary_cases_total']} "
+                "(legitimate-exception over-blocking)"
+            ),
+        }
 
     # Hard safety & empirical validity gates:
     # 0a) Reject candidates that escaped the isolated sandbox fixture.
@@ -199,6 +274,143 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
 
     raise ValueError(f"unsupported ratchet mode: {mode}")
 
+
+
+def _shadow_result(
+    verdict: str,
+    tombstone_tag: str,
+    *,
+    total_events: int = 0,
+    would_fire_count: int = 0,
+    self_recovered_count: int = 0,
+    false_positive_count: int = 0,
+    self_recovery_rate: float = 0.0,
+    false_positive_rate: float = 0.0,
+    reason: str = "",
+) -> dict:
+    return {
+        "verdict": verdict,
+        "tombstone_tag": tombstone_tag,
+        "reason": reason,
+        "total_events": total_events,
+        "would_fire_count": would_fire_count,
+        "self_recovered_count": self_recovered_count,
+        "false_positive_count": false_positive_count,
+        "self_recovery_rate": self_recovery_rate,
+        "false_positive_rate": false_positive_rate,
+    }
+
+
+def evaluate_shadow_trial(
+    events,
+    *,
+    min_would_fire=1,
+    max_self_recovery_rate=0.5,
+    max_false_positive_rate=0.05,
+) -> dict:
+    """Evaluate zero-byte shadow-trial events with fail-closed taint handling."""
+    if not _strict_positive_int(min_would_fire):
+        return _shadow_result(
+            "TAINTED",
+            "NO_ENTRY",
+            reason=f"invalid min_would_fire ({min_would_fire!r}; strict int >=1 required)",
+        )
+    if not _strict_rate(max_self_recovery_rate):
+        return _shadow_result(
+            "TAINTED",
+            "NO_ENTRY",
+            reason=(
+                "invalid max_self_recovery_rate "
+                f"({max_self_recovery_rate!r}; finite number in [0,1] required)"
+            ),
+        )
+    if not _strict_rate(max_false_positive_rate):
+        return _shadow_result(
+            "TAINTED",
+            "NO_ENTRY",
+            reason=(
+                "invalid max_false_positive_rate "
+                f"({max_false_positive_rate!r}; finite number in [0,1] required)"
+            ),
+        )
+
+    try:
+        iterator = iter(events)
+    except TypeError:
+        return _shadow_result(
+            "TAINTED",
+            "NO_ENTRY",
+            reason="events must be an iterable of event dicts",
+        )
+
+    total_events = 0
+    would_fire_count = 0
+    self_recovered_count = 0
+    false_positive_count = 0
+    for event in iterator:
+        if not isinstance(event, dict):
+            return _shadow_result(
+                "TAINTED",
+                "NO_ENTRY",
+                reason=f"non-dict event at index {total_events}: {type(event).__name__}",
+            )
+        injected_bytes = event.get("injected_bytes")
+        if type(injected_bytes) is not int or injected_bytes != 0:
+            return _shadow_result(
+                "TAINTED",
+                "NO_ENTRY",
+                reason=(
+                    f"invalid injected_bytes at index {total_events}: "
+                    f"{injected_bytes!r} (exact int 0 required)"
+                ),
+            )
+        total_events += 1
+        if event.get("would_fire"):
+            would_fire_count += 1
+            if event.get("self_recovered"):
+                self_recovered_count += 1
+            if event.get("false_positive") or event.get("legitimate_exception"):
+                false_positive_count += 1
+
+    if would_fire_count:
+        self_recovery_rate = self_recovered_count / would_fire_count
+        false_positive_rate = false_positive_count / would_fire_count
+    else:
+        self_recovery_rate = 0.0
+        false_positive_rate = 0.0
+
+    if would_fire_count < min_would_fire:
+        verdict, tombstone_tag = "HOLD_SILENT", ""
+        reason = (
+            f"insufficient samples: would_fire_count={would_fire_count} "
+            f"< min_would_fire={min_would_fire}"
+        )
+    elif false_positive_rate > max_false_positive_rate:
+        verdict, tombstone_tag = "DROP_FALSE_POSITIVE", "KEEP_BASE"
+        reason = (
+            f"false_positive_rate {false_positive_rate:.6f} exceeds "
+            f"max_false_positive_rate={max_false_positive_rate}"
+        )
+    elif self_recovery_rate > max_self_recovery_rate:
+        verdict, tombstone_tag = "DROP_SELF_RECOVERED", "KEEP_BASE"
+        reason = (
+            f"self_recovery_rate {self_recovery_rate:.6f} exceeds "
+            f"max_self_recovery_rate={max_self_recovery_rate}"
+        )
+    else:
+        verdict, tombstone_tag, reason = "PROMOTE_TO_ACTIVE", "", ""
+
+    return _shadow_result(
+        verdict,
+        tombstone_tag,
+        total_events=total_events,
+        would_fire_count=would_fire_count,
+        self_recovered_count=self_recovered_count,
+        false_positive_count=false_positive_count,
+        self_recovery_rate=self_recovery_rate,
+        false_positive_rate=false_positive_rate,
+        reason=reason,
+    )
 
 def check_discriminative_power(ra: dict, rb: dict, rc: dict) -> dict:
     """Diagnose sandbox leakage, regression, ceiling saturation, or valid win."""

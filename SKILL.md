@@ -2,7 +2,7 @@
 name: skill-loop
 description: Design, author, govern, audit, and evolve Agent Skills and instructions (AGENTS.md, SOUL, memory, prompts, specs) via durability filters, failure-trace retro, code-first guards, causal graphs, and execution-backed AutoResearch.
 type: routine
-version: 2.4.0
+version: 2.4.1
 license: MIT
 ---
 
@@ -22,6 +22,7 @@ Build durable, compounding agent capabilities and prune dead prose: supply only 
 3. **Execution-backed AutoResearch (`engine/runner.py`, `engine/autoresearch.py`)**:
    - **Eligibility gate**: Skip LLM ablations on routine `<8 KB` docs or bugfixes — use deterministic tests and live probes. Reserve AutoResearch for heavy (`>=8 KB`) skills, code repos with tests, or data-backed decision modules.
    - **Hardened anti-essay gate**: Reject single-turn/non-allowlist modes (`sandbox|exec|repo|tool` + strict `has_execution_probe is True`), non-finite scores (`NaN/Inf`), shell/tilde/`$HOME`/`..`/`bash -c` sandbox escapes (`out_of_sandbox_reads > 0`), missing/non-finite `spread` when `max_spread` is set (`NO_ENTRY`), `spread > max_spread`, or any miss on `hard_safety_criteria`. Require frozen protocol SHA-256, `n=3`, and dual non-self judges.
+   - **Contrary-case & shadow-trial guards**: Optional `max_losses`/`require_contrary_case` gates fail closed (`NO_ENTRY` on malformed values, `KEEP_BASE` on exceeded losses or missing contrary-case coverage with `legitimate-exception over-blocking`), while zero-byte `evaluate_shadow_trial()` events gate promotion on taint, minimum would-fire samples, false-positive, and self-recovery rates.
 4. **Causal failure graph (`graph.json`, `engine/graph_loop.py`)**: Model `caused_by`, `prevented_by`, `verified_by`, `supersedes_prose`, and `feeds_back_to`; validate via iterative 3-color DFS with file-locked concurrent updates and check `graph_loop.py coverage`.
 
 ## Non-Negotiable Boundaries

@@ -1040,5 +1040,315 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertIn("all-green", completeness["warnings"][0])
 
 
+
+    def test_ratchet_max_losses_and_contrary_case_gates_bidirectional(self):
+        base = {"median_score": 0.80, "bytes": 5000}
+        cand = {
+            "median_score": 1.0,
+            "bytes": 1000,
+            "spread": 0.0,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+        }
+        rule = {
+            "mode": "prune",
+            "max_drop": 0.0,
+            "max_spread": 0.0,
+            "require_execution_evidence": True,
+        }
+
+        # Absent max_losses keeps backward compatibility even without paired_losses.
+        res = autoresearch.decide_ratchet(base, dict(cand), dict(rule))
+        self.assertEqual(res["verdict"], "KEEP")
+
+        # Valid max_losses accepts zero and equality boundary.
+        for max_losses, paired_losses in ((0, 0), (2, 2), (5, 0)):
+            cand_loss = dict(cand, paired_losses=paired_losses)
+            rule_loss = dict(rule, max_losses=max_losses)
+            res = autoresearch.decide_ratchet(base, cand_loss, rule_loss)
+            self.assertEqual(res["verdict"], "KEEP", (max_losses, paired_losses))
+
+        # Exceeded paired losses blocks even a rising median score.
+        res = autoresearch.decide_ratchet(
+            base, dict(cand, paired_losses=3), dict(rule, max_losses=2)
+        )
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+        self.assertIn("paired_losses", res["reason"])
+        self.assertIn("max_losses", res["reason"])
+
+        # Malformed max_losses or paired_losses fails closed as NO_ENTRY.
+        bad_ints = (-1, True, False, 1.0, float("nan"), float("inf"), "1", None)
+        for bad in bad_ints:
+            res = autoresearch.decide_ratchet(
+                base, dict(cand, paired_losses=0), dict(rule, max_losses=bad)
+            )
+            self.assertEqual(res["verdict"], "DISCARD", bad)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad)
+            self.assertIn("max_losses", res["reason"])
+
+            res = autoresearch.decide_ratchet(
+                base, dict(cand, paired_losses=bad), dict(rule, max_losses=2)
+            )
+            self.assertEqual(res["verdict"], "DISCARD", bad)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad)
+            self.assertIn("paired_losses", res["reason"])
+
+        res = autoresearch.decide_ratchet(base, dict(cand), dict(rule, max_losses=0))
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+        self.assertIn("paired_losses", res["reason"])
+        res = autoresearch.decide_ratchet(
+            base, dict(cand, paired_losses=0), dict(rule, max_losses=-1)
+        )
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+
+        # require_contrary_case is checked only when strictly True.
+        for not_true in (1, "true", [1]):
+            res = autoresearch.decide_ratchet(
+                base, dict(cand), dict(rule, require_contrary_case=not_true)
+            )
+            self.assertEqual(res["verdict"], "KEEP", not_true)
+
+        rule_contrary = dict(rule, require_contrary_case=True)
+        for total, passed in ((1, 1), (2, 2), (3, 0 + 3)):
+            res = autoresearch.decide_ratchet(
+                base,
+                dict(cand, contrary_cases_total=total, contrary_cases_passed=passed),
+                rule_contrary,
+            )
+            self.assertEqual(res["verdict"], "KEEP", (total, passed))
+
+        for total, passed in ((1, 0), (2, 1), (3, 2)):
+            res = autoresearch.decide_ratchet(
+                base,
+                dict(cand, contrary_cases_total=total, contrary_cases_passed=passed),
+                rule_contrary,
+            )
+            self.assertEqual(res["verdict"], "DISCARD", (total, passed))
+            self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+            self.assertIn("legitimate-exception over-blocking", res["reason"])
+
+        # Malformed/missing total or passed fails closed as NO_ENTRY.
+        for bad in (0, -1, True, False, 1.0, float("nan"), float("inf"), "1", None):
+            res = autoresearch.decide_ratchet(
+                base,
+                dict(cand, contrary_cases_total=bad, contrary_cases_passed=0),
+                rule_contrary,
+            )
+            self.assertEqual(res["verdict"], "DISCARD", bad)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad)
+            self.assertIn("contrary_cases_total", res["reason"])
+
+        cand_no_total = dict(cand, contrary_cases_passed=0)
+        res = autoresearch.decide_ratchet(base, cand_no_total, rule_contrary)
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+
+        for bad in (-1, 3, True, False, 0.0, 1.0, float("nan"), float("inf"), "1", None):
+            res = autoresearch.decide_ratchet(
+                base,
+                dict(cand, contrary_cases_total=2, contrary_cases_passed=bad),
+                rule_contrary,
+            )
+            self.assertEqual(res["verdict"], "DISCARD", bad)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad)
+            self.assertIn("contrary_cases_passed", res["reason"])
+
+        cand_no_passed = dict(cand, contrary_cases_total=2)
+        res = autoresearch.decide_ratchet(base, cand_no_passed, rule_contrary)
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+
+    def test_evaluate_shadow_trial_gates_priority_boundaries_and_taint(self):
+        def ev(**kwargs):
+            event = {"injected_bytes": 0}
+            event.update(kwargs)
+            return event
+
+        # Clean would-fire event promotes; non-firing contaminated event is ignored.
+        res = autoresearch.evaluate_shadow_trial([
+            ev(would_fire=True),
+            ev(
+                would_fire=False,
+                self_recovered=True,
+                false_positive=True,
+                legitimate_exception=True,
+            ),
+        ])
+        self.assertEqual(res["verdict"], "PROMOTE_TO_ACTIVE")
+        self.assertEqual(res["tombstone_tag"], "")
+        self.assertEqual(res["total_events"], 2)
+        self.assertEqual(res["would_fire_count"], 1)
+        self.assertEqual(res["self_recovered_count"], 0)
+        self.assertEqual(res["false_positive_count"], 0)
+        self.assertEqual(res["self_recovery_rate"], 0.0)
+        self.assertEqual(res["false_positive_rate"], 0.0)
+
+        # Empty or below-minimum would-fire count holds silent even with bad rates.
+        res = autoresearch.evaluate_shadow_trial([])
+        self.assertEqual(res["verdict"], "HOLD_SILENT")
+        self.assertEqual(res["tombstone_tag"], "")
+        self.assertEqual(res["total_events"], 0)
+        self.assertEqual(res["would_fire_count"], 0)
+        self.assertEqual(res["self_recovery_rate"], 0.0)
+        self.assertEqual(res["false_positive_rate"], 0.0)
+
+        res = autoresearch.evaluate_shadow_trial(
+            [ev(would_fire=True, self_recovered=True, false_positive=True)],
+            min_would_fire=2,
+        )
+        self.assertEqual(res["verdict"], "HOLD_SILENT")
+        self.assertEqual(res["tombstone_tag"], "")
+        self.assertEqual(res["would_fire_count"], 1)
+
+        # Sample boundary: exactly min_would_fire is sufficient.
+        res = autoresearch.evaluate_shadow_trial(
+            [ev(would_fire=True)], min_would_fire=1
+        )
+        self.assertEqual(res["verdict"], "PROMOTE_TO_ACTIVE")
+
+        # False positives count once per event (either flag), and outrank self-recovery.
+        res = autoresearch.evaluate_shadow_trial([
+            ev(
+                would_fire=True,
+                self_recovered=True,
+                false_positive=True,
+                legitimate_exception=True,
+            )
+        ])
+        self.assertEqual(res["verdict"], "DROP_FALSE_POSITIVE")
+        self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+        self.assertEqual(res["false_positive_count"], 1)
+        self.assertEqual(res["self_recovered_count"], 1)
+
+        res = autoresearch.evaluate_shadow_trial([
+            ev(would_fire=True, legitimate_exception=True)
+        ])
+        self.assertEqual(res["verdict"], "DROP_FALSE_POSITIVE")
+        self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+        self.assertEqual(res["false_positive_count"], 1)
+
+        # Self-recovery drops when false-positive rate is within limit.
+        res = autoresearch.evaluate_shadow_trial([
+            ev(would_fire=True, self_recovered=True),
+            ev(would_fire=True, self_recovered=True),
+        ])
+        self.assertEqual(res["verdict"], "DROP_SELF_RECOVERED")
+        self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+        self.assertEqual(res["self_recovery_rate"], 1.0)
+        self.assertEqual(res["false_positive_rate"], 0.0)
+
+        # Rate boundaries are inclusive: equal to max is allowed, > max drops.
+        boundary_events = [ev(would_fire=True) for _ in range(20)]
+        boundary_events[0]["false_positive"] = True
+        boundary_events[1]["self_recovered"] = True
+        boundary_events[2]["self_recovered"] = True
+        res = autoresearch.evaluate_shadow_trial(boundary_events)
+        self.assertEqual(res["false_positive_rate"], 0.05)
+        self.assertEqual(res["self_recovery_rate"], 0.1)
+        self.assertEqual(res["verdict"], "PROMOTE_TO_ACTIVE")
+        self.assertEqual(res["tombstone_tag"], "")
+
+        self_recovery_boundary = [
+            ev(would_fire=True, self_recovered=(i < 2)) for i in range(4)
+        ]
+        res = autoresearch.evaluate_shadow_trial(self_recovery_boundary)
+        self.assertEqual(res["self_recovery_rate"], 0.5)
+        self.assertEqual(res["verdict"], "PROMOTE_TO_ACTIVE")
+
+        just_over_fp = [ev(would_fire=True) for _ in range(19)]
+        just_over_fp[0]["false_positive"] = True
+        res = autoresearch.evaluate_shadow_trial(just_over_fp)
+        self.assertGreater(res["false_positive_rate"], 0.05)
+        self.assertEqual(res["verdict"], "DROP_FALSE_POSITIVE")
+        self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+
+        just_over_self = [ev(would_fire=True, self_recovered=(i < 3)) for i in range(4)]
+        res = autoresearch.evaluate_shadow_trial(just_over_self)
+        self.assertGreater(res["self_recovery_rate"], 0.5)
+        self.assertEqual(res["verdict"], "DROP_SELF_RECOVERED")
+        self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+
+        # Custom zero thresholds still allow exact zero rates.
+        res = autoresearch.evaluate_shadow_trial(
+            [ev(would_fire=True)],
+            max_self_recovery_rate=0,
+            max_false_positive_rate=0,
+        )
+        self.assertEqual(res["verdict"], "PROMOTE_TO_ACTIVE")
+        res = autoresearch.evaluate_shadow_trial(
+            [ev(would_fire=True, self_recovered=True)],
+            max_self_recovery_rate=0,
+        )
+        self.assertEqual(res["verdict"], "DROP_SELF_RECOVERED")
+
+        # Invalid thresholds taint immediately, even with otherwise clean events.
+        clean = [ev(would_fire=True)]
+        for bad_min in (0, -1, True, False, 1.0, float("nan"), float("inf"), "1", None):
+            res = autoresearch.evaluate_shadow_trial(clean, min_would_fire=bad_min)
+            self.assertEqual(res["verdict"], "TAINTED", bad_min)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad_min)
+
+        for bad_rate in (
+            True,
+            False,
+            -0.1,
+            1.1,
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            "0.5",
+            None,
+        ):
+            res = autoresearch.evaluate_shadow_trial(
+                clean, max_self_recovery_rate=bad_rate
+            )
+            self.assertEqual(res["verdict"], "TAINTED", bad_rate)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad_rate)
+            res = autoresearch.evaluate_shadow_trial(
+                clean, max_false_positive_rate=bad_rate
+            )
+            self.assertEqual(res["verdict"], "TAINTED", bad_rate)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad_rate)
+
+        # Invalid event shape or non-exact-int-zero injected_bytes taints.
+        for bad_events in (None, [None], ["event"], [[1]]):
+            res = autoresearch.evaluate_shadow_trial(bad_events)
+            self.assertEqual(res["verdict"], "TAINTED", bad_events)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad_events)
+
+        res = autoresearch.evaluate_shadow_trial([{"would_fire": True}])
+        self.assertEqual(res["verdict"], "TAINTED")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+
+        for bad_bytes in (
+            True,
+            False,
+            0.0,
+            -0.0,
+            1.0,
+            "0",
+            1,
+            -1,
+            float("nan"),
+            float("inf"),
+            None,
+        ):
+            res = autoresearch.evaluate_shadow_trial(
+                [ev(would_fire=True), ev(would_fire=True, injected_bytes=bad_bytes)]
+            )
+            self.assertEqual(res["verdict"], "TAINTED", bad_bytes)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", bad_bytes)
+
+        # Taint outranks every other verdict condition.
+        res = autoresearch.evaluate_shadow_trial(
+            [ev(would_fire=True, false_positive=True), ev(would_fire=True, injected_bytes=1)],
+            min_would_fire=99,
+        )
+        self.assertEqual(res["verdict"], "TAINTED")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+
 if __name__ == "__main__":
     unittest.main()
