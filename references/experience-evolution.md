@@ -24,8 +24,8 @@ Markdown guides an executing agent; it does not schedule jobs or capture hooks o
   - `no_observed_effect`: clean comparison shows no behavioral difference (prune extra prose).
   - `confounded`: multiple unrelated edits moved together or environment/evaluator noise obscured the cause (re-isolate before promoting).
 - **Tombstones**: log rejected changes with `KEEP_BASE` (current text earned its place on safety/clarity) or `NO_ENTRY` (insufficient/essay-only/noisy evidence).
-- **Contrary-case gating**: Optional `max_losses` and `require_contrary_case` ratchet checks treat malformed/missing values as `NO_ENTRY`; they block promotion to `KEEP_BASE` when paired losses exceed the limit or contrary-case passes fall below total, explicitly labeling the latter `legitimate-exception over-blocking` even if median score improved.
-- **Shadow trials**: `evaluate_shadow_trial()` requires exact int `0` `injected_bytes` on every event and taints malformed thresholds or events as `TAINTED`/`NO_ENTRY`.
+- **Contrary-case gating**: Optional `max_losses` and `require_contrary_case` ratchet checks treat malformed or missing fields as `NO_ENTRY`, distinct from valid strict-int `passed < total`; they block promotion to `KEEP_BASE` when paired losses exceed the limit or contrary-case passes fall below total, explicitly labeling the latter `legitimate-exception over-blocking` even if median score improved.
+- **Shadow trials**: `evaluate_shadow_trial()` consumes caller-supplied event records directly (the suite does not forward counts) with collector-provided boolean flags, requires exact int `0` `injected_bytes` on every event, and taints malformed thresholds or events as `TAINTED`/`NO_ENTRY`.
 - Non-firing events never contribute to self-recovered or false-positive counts (a false-positive or legitimate-exception event counts once); rates use would-fire events as denominator with `0.0` when empty.
 - Priority is taint, insufficient samples `HOLD_SILENT`, false-positive breach `DROP_FALSE_POSITIVE`, self-recovery breach `DROP_SELF_RECOVERED`, then `PROMOTE_TO_ACTIVE`; thresholds are exclusive (`>`).
 

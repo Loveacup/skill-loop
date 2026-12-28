@@ -87,6 +87,28 @@ def _strict_rate(value: object) -> bool:
     return 0 <= value <= 1
 
 
+def _ratchet_limit_override(candidate: dict, rule: dict) -> dict | None:
+    if "max_losses" in rule and candidate["paired_losses"] > rule["max_losses"]:
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "KEEP_BASE",
+            "reason": "paired_losses exceeds max_losses (strict non-negative int gate)",
+        }
+    if (
+        rule.get("require_contrary_case") is True
+        and candidate["contrary_cases_passed"] < candidate["contrary_cases_total"]
+    ):
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "KEEP_BASE",
+            "reason": (
+                "contrary_cases_passed < contrary_cases_total "
+                "(legitimate-exception over-blocking)"
+            ),
+        }
+    return None
+
+
 def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
     # Fail-closed validation for optional loss and contrary-case gates.
     if "max_losses" in rule:
@@ -98,7 +120,8 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
                 "tombstone_tag": "NO_ENTRY",
                 "reason": (
                     "invalid max_losses/paired_losses "
-                    f"(max_losses={max_losses!r}, paired_losses={paired_losses!r}; "
+                    f"(max_losses_type={type(max_losses).__name__}, "
+                    f"paired_losses_type={type(paired_losses).__name__}; "
                     "strict non-negative ints required)"
                 ),
             }
@@ -111,7 +134,7 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
                 "tombstone_tag": "NO_ENTRY",
                 "reason": (
                     "invalid contrary_cases_total "
-                    f"({total!r}; strict int >=1 required)"
+                    f"(type={type(total).__name__}; strict int >=1 required)"
                 ),
             }
         if type(passed) is not int or passed < 0 or passed > total:
@@ -120,7 +143,7 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
                 "tombstone_tag": "NO_ENTRY",
                 "reason": (
                     "invalid contrary_cases_passed "
-                    f"({passed!r}; strict int in 0..{total} required)"
+                    f"(type={type(passed).__name__}; strict int in 0..total required)"
                 ),
             }
 
@@ -135,29 +158,6 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
         }
     b_bytes = int(baseline["bytes"])
     c_bytes = int(candidate["bytes"])
-
-    if "max_losses" in rule and candidate["paired_losses"] > rule["max_losses"]:
-        return {
-            "verdict": "DISCARD",
-            "tombstone_tag": "KEEP_BASE",
-            "reason": (
-                f"paired_losses {candidate['paired_losses']} exceeds "
-                f"max_losses={rule['max_losses']}"
-            ),
-        }
-    if (
-        rule.get("require_contrary_case") is True
-        and candidate["contrary_cases_passed"] < candidate["contrary_cases_total"]
-    ):
-        return {
-            "verdict": "DISCARD",
-            "tombstone_tag": "KEEP_BASE",
-            "reason": (
-                "contrary cases passed "
-                f"{candidate['contrary_cases_passed']}/{candidate['contrary_cases_total']} "
-                "(legitimate-exception over-blocking)"
-            ),
-        }
 
     # Hard safety & empirical validity gates:
     # 0a) Reject candidates that escaped the isolated sandbox fixture.
@@ -220,6 +220,9 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
                 "tombstone_tag": "NO_ENTRY",
                 "reason": "non-finite prune threshold rejected (NaN/Inf)",
             }
+        override = _ratchet_limit_override(candidate, rule)
+        if override is not None:
+            return override
         if c_score >= b_score - max_drop and c_bytes < b_bytes:
             return {
                 "verdict": "KEEP",
@@ -254,6 +257,9 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
                 "tombstone_tag": "NO_ENTRY",
                 "reason": f"bytes {c_bytes} exceeds max_bytes={max_bytes}",
             }
+        override = _ratchet_limit_override(candidate, rule)
+        if override is not None:
+            return override
         if c_score >= b_score + min_gain:
             return {
                 "verdict": "KEEP",
@@ -313,7 +319,10 @@ def evaluate_shadow_trial(
         return _shadow_result(
             "TAINTED",
             "NO_ENTRY",
-            reason=f"invalid min_would_fire ({min_would_fire!r}; strict int >=1 required)",
+            reason=(
+                "invalid min_would_fire "
+                f"(type={type(min_would_fire).__name__}; strict int >=1 required)"
+            ),
         )
     if not _strict_rate(max_self_recovery_rate):
         return _shadow_result(
@@ -321,7 +330,8 @@ def evaluate_shadow_trial(
             "NO_ENTRY",
             reason=(
                 "invalid max_self_recovery_rate "
-                f"({max_self_recovery_rate!r}; finite number in [0,1] required)"
+                f"(type={type(max_self_recovery_rate).__name__}; "
+                "finite number in [0,1] required)"
             ),
         )
     if not _strict_rate(max_false_positive_rate):
@@ -330,7 +340,8 @@ def evaluate_shadow_trial(
             "NO_ENTRY",
             reason=(
                 "invalid max_false_positive_rate "
-                f"({max_false_positive_rate!r}; finite number in [0,1] required)"
+                f"(type={type(max_false_positive_rate).__name__}; "
+                "finite number in [0,1] required)"
             ),
         )
 
@@ -354,14 +365,23 @@ def evaluate_shadow_trial(
                 "NO_ENTRY",
                 reason=f"non-dict event at index {total_events}: {type(event).__name__}",
             )
-        injected_bytes = event.get("injected_bytes")
+        if "injected_bytes" not in event:
+            return _shadow_result(
+                "TAINTED",
+                "NO_ENTRY",
+                reason=(
+                    f"missing injected_bytes at index {total_events} "
+                    "(exact int 0 required)"
+                ),
+            )
+        injected_bytes = event["injected_bytes"]
         if type(injected_bytes) is not int or injected_bytes != 0:
             return _shadow_result(
                 "TAINTED",
                 "NO_ENTRY",
                 reason=(
                     f"invalid injected_bytes at index {total_events}: "
-                    f"{injected_bytes!r} (exact int 0 required)"
+                    f"type={type(injected_bytes).__name__} (exact int 0 required)"
                 ),
             )
         total_events += 1
@@ -383,7 +403,7 @@ def evaluate_shadow_trial(
         verdict, tombstone_tag = "HOLD_SILENT", ""
         reason = (
             f"insufficient samples: would_fire_count={would_fire_count} "
-            f"< min_would_fire={min_would_fire}"
+            "below min_would_fire"
         )
     elif false_positive_rate > max_false_positive_rate:
         verdict, tombstone_tag = "DROP_FALSE_POSITIVE", "KEEP_BASE"

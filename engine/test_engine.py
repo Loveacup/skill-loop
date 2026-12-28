@@ -1350,5 +1350,229 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertEqual(res["verdict"], "TAINTED")
         self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
 
+
+    def test_b1_new_keep_base_gates_yield_to_original_no_entry(self):
+        base = {"median_score": 0.80, "bytes": 5000}
+        cand = {
+            "median_score": 1.0,
+            "bytes": 1000,
+            "spread": 0.1,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+        }
+        rule = {
+            "mode": "prune",
+            "max_drop": 0.0,
+            "max_spread": 0.2,
+            "require_execution_evidence": True,
+        }
+        gate_variants = (
+            ({"max_losses": 0}, {"paired_losses": 1}),
+            (
+                {"require_contrary_case": True},
+                {"contrary_cases_total": 1, "contrary_cases_passed": 0},
+            ),
+        )
+
+        for rule_gate, cand_gate in gate_variants:
+            # Rising median + probe + missing spread must still be original NO_ENTRY.
+            no_spread = dict(cand, **cand_gate)
+            no_spread.pop("spread")
+            res = autoresearch.decide_ratchet(
+                base, no_spread, dict(rule, max_spread=0.2, **rule_gate)
+            )
+            self.assertEqual(res["verdict"], "DISCARD", rule_gate)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", rule_gate)
+            self.assertIn("spread", res["reason"], rule_gate)
+
+            # No execution probe + over-limit gate must be original NO_ENTRY.
+            no_probe = dict(cand, has_execution_probe=False, **cand_gate)
+            res = autoresearch.decide_ratchet(base, no_probe, dict(rule, **rule_gate))
+            self.assertEqual(res["verdict"], "DISCARD", rule_gate)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", rule_gate)
+            self.assertIn("essay-only", res["reason"], rule_gate)
+
+            # Sandbox escape + over-limit gate must be original NO_ENTRY.
+            escaped = dict(cand, out_of_sandbox_reads=1, **cand_gate)
+            res = autoresearch.decide_ratchet(base, escaped, dict(rule, **rule_gate))
+            self.assertEqual(res["verdict"], "DISCARD", rule_gate)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", rule_gate)
+            self.assertIn("sandbox escape", res["reason"], rule_gate)
+
+            # Non-finite prune threshold stays NO_ENTRY ahead of KEEP_BASE gates.
+            res = autoresearch.decide_ratchet(
+                base,
+                dict(cand, **cand_gate),
+                dict(rule, max_drop=float("nan"), **rule_gate),
+            )
+            self.assertEqual(res["verdict"], "DISCARD", rule_gate)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", rule_gate)
+            self.assertIn("prune threshold", res["reason"], rule_gate)
+
+            # Optimize max_bytes and non-finite thresholds stay NO_ENTRY too.
+            opt_rule = {
+                "mode": "optimize",
+                "min_gain": 0.02,
+                "min_shrink_ratio": 0.15,
+                "max_bytes": 500,
+            }
+            res = autoresearch.decide_ratchet(
+                base, dict(cand, **cand_gate), dict(opt_rule, **rule_gate)
+            )
+            self.assertEqual(res["verdict"], "DISCARD", rule_gate)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", rule_gate)
+            self.assertIn("max_bytes", res["reason"], rule_gate)
+
+            res = autoresearch.decide_ratchet(
+                base,
+                dict(cand, **cand_gate),
+                dict(opt_rule, max_bytes=5000, min_gain=float("nan"), **rule_gate),
+            )
+            self.assertEqual(res["verdict"], "DISCARD", rule_gate)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", rule_gate)
+            self.assertIn("optimize threshold", res["reason"], rule_gate)
+
+        # Valid evidence alone over each limit still yields DISCARD/KEEP_BASE.
+        res = autoresearch.decide_ratchet(
+            base, dict(cand, paired_losses=3), dict(rule, max_losses=2)
+        )
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+        self.assertIn("paired_losses", res["reason"])
+        self.assertIn("max_losses", res["reason"])
+
+        res = autoresearch.decide_ratchet(
+            base,
+            dict(cand, contrary_cases_total=2, contrary_cases_passed=1),
+            dict(rule, require_contrary_case=True),
+        )
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+        self.assertIn("legitimate-exception over-blocking", res["reason"])
+
+        # Exact equality boundaries remain KEEP, and disabled gates stay compatible.
+        res = autoresearch.decide_ratchet(
+            base, dict(cand, paired_losses=2), dict(rule, max_losses=2)
+        )
+        self.assertEqual(res["verdict"], "KEEP")
+        res = autoresearch.decide_ratchet(
+            base,
+            dict(cand, contrary_cases_total=2, contrary_cases_passed=2),
+            dict(rule, require_contrary_case=True),
+        )
+        self.assertEqual(res["verdict"], "KEEP")
+        res = autoresearch.decide_ratchet(
+            base, dict(cand, paired_losses="ignored"), dict(rule)
+        )
+        self.assertEqual(res["verdict"], "KEEP")
+        res = autoresearch.decide_ratchet(
+            base,
+            dict(cand, contrary_cases_total=1, contrary_cases_passed=0),
+            dict(rule, require_contrary_case=False),
+        )
+        self.assertEqual(res["verdict"], "KEEP")
+
+    def test_b2_new_diagnostics_never_format_untrusted_values(self):
+        huge = 10 ** 4300
+        base = {"median_score": 0.80, "bytes": 5000}
+        cand = {
+            "median_score": 1.0,
+            "bytes": 1000,
+            "spread": 0.1,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+        }
+        rule = {
+            "mode": "prune",
+            "max_drop": 0.0,
+            "max_spread": 0.2,
+            "require_execution_evidence": True,
+        }
+        clean_events = [{"injected_bytes": 0, "would_fire": True}]
+
+        # Huge int as exceeded paired_losses must return KEEP_BASE with a safe reason.
+        res = autoresearch.decide_ratchet(
+            base, dict(cand, paired_losses=huge), dict(rule, max_losses=0)
+        )
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+        self.assertLess(len(res["reason"]), 500)
+
+        # Huge int as injected_bytes or rate threshold must taint with a safe reason.
+        res = autoresearch.evaluate_shadow_trial(
+            [
+                {"injected_bytes": 0, "would_fire": True},
+                {"injected_bytes": huge, "would_fire": True},
+            ]
+        )
+        self.assertEqual(res["verdict"], "TAINTED")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+        self.assertLess(len(res["reason"]), 500)
+
+        for kw in ("max_self_recovery_rate", "max_false_positive_rate"):
+            res = autoresearch.evaluate_shadow_trial(clean_events, **{kw: huge})
+            self.assertEqual(res["verdict"], "TAINTED", kw)
+            self.assertEqual(res["tombstone_tag"], "NO_ENTRY", kw)
+            self.assertLess(len(res["reason"]), 500)
+
+        # Huge valid min_would_fire holds silent instead of formatting the threshold.
+        res = autoresearch.evaluate_shadow_trial([], min_would_fire=huge)
+        self.assertEqual(res["verdict"], "HOLD_SILENT")
+        self.assertEqual(res["tombstone_tag"], "")
+        self.assertLess(len(res["reason"]), 500)
+
+        # Every other new diagnostic path also keeps reasons short with huge ints.
+        res = autoresearch.decide_ratchet(
+            base,
+            dict(cand, paired_losses=huge),
+            dict(rule, max_losses=-1),
+        )
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+        self.assertIn("paired_losses", res["reason"])
+        self.assertLess(len(res["reason"]), 500)
+
+        res = autoresearch.decide_ratchet(
+            base,
+            dict(cand, contrary_cases_total=huge, contrary_cases_passed=huge + 1),
+            dict(rule, require_contrary_case=True),
+        )
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+        self.assertIn("contrary_cases_passed", res["reason"])
+        self.assertLess(len(res["reason"]), 500)
+
+        res = autoresearch.decide_ratchet(
+            base,
+            dict(cand, contrary_cases_total=huge, contrary_cases_passed=-1),
+            dict(rule, require_contrary_case=True),
+        )
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+        self.assertIn("contrary_cases_passed", res["reason"])
+        self.assertLess(len(res["reason"]), 500)
+
+        res = autoresearch.decide_ratchet(
+            base,
+            dict(cand, contrary_cases_total=huge, contrary_cases_passed=0),
+            dict(rule, require_contrary_case=True),
+        )
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "KEEP_BASE")
+        self.assertIn("legitimate-exception over-blocking", res["reason"])
+        self.assertLess(len(res["reason"]), 500)
+
+        res = autoresearch.evaluate_shadow_trial(
+            [{"injected_bytes": huge, "would_fire": False}]
+        )
+        self.assertEqual(res["verdict"], "TAINTED")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+        self.assertLess(len(res["reason"]), 500)
+
+        res = autoresearch.evaluate_shadow_trial([None])
+        self.assertEqual(res["verdict"], "TAINTED")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+        self.assertLess(len(res["reason"]), 500)
+
 if __name__ == "__main__":
     unittest.main()
