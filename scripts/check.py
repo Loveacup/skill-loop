@@ -52,9 +52,9 @@ def _extract_links(text: str) -> list[str]:
 
 
 def _parse_frontmatter(text: str) -> dict[str, str]:
-    if not text.startswith("---\n"):
-        return {}
     lines = text.splitlines()
+    if not lines or lines[0] != "---":
+        return {}
     meta: dict[str, str] = {}
     for line in lines[1:]:
         if line.strip() == "---":

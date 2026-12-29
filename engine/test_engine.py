@@ -400,9 +400,9 @@ class TestSkillLoopEngine(unittest.TestCase):
     def test_emit_workspace_manifest_exact_counts(self):
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
-            (root / "a.md").write_text("hello\nworld\n", encoding="utf-8")
+            (root / "a.md").write_bytes(b"hello\nworld\n")
             (root / "sub").mkdir()
-            (root / "sub/b.py").write_text("x = 1\n", encoding="utf-8")
+            (root / "sub/b.py").write_bytes(b"x = 1\n")
             m = transcript_audit.emit_workspace_manifest(root)
             by_p = {f["path"]: f for f in m["files"]}
             self.assertEqual(by_p["a.md"]["bytes"], 12)
@@ -606,6 +606,28 @@ class TestSkillLoopEngine(unittest.TestCase):
             self.assertIn("portable leak (private_ip) in references/guide.md", leak_b.stdout)
             self.assertNotIn("portable leak (email)", leak_b.stdout)
 
+    def test_check_py_parses_crlf_frontmatter_and_links(self):
+        check_script = ENGINE_DIR.parent / "scripts" / "check.py"
+        env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+        with tempfile.TemporaryDirectory() as td:
+            pkg = Path(td) / "crlf-skill"
+            refs = pkg / "references"
+            refs.mkdir(parents=True)
+            (pkg / "SKILL.md").write_bytes(
+                b"---\r\nname: crlf-skill\r\ndescription: CRLF fixture.\r\nversion: 1.0.0\r\n---\r\n\r\n"
+                b"# CRLF Skill\r\n\r\nSee [guide](references/guide.md).\r\n"
+            )
+            (refs / "guide.md").write_bytes(b"# Guide\r\n\r\nClean guide.\r\n")
+            res = subprocess.run(
+                [sys.executable, str(check_script), "--root", str(pkg), "--portable", "--standalone"],
+                capture_output=True,
+                text=True,
+                env=env,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stdout + res.stderr)
+            self.assertIn("PASS:", res.stdout)
+
     def test_check_py_blocks_path_traversal_and_bad_symlinks(self):
         check_script = ENGINE_DIR.parent / "scripts" / "check.py"
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -656,7 +678,7 @@ class TestSkillLoopEngine(unittest.TestCase):
 
             # 3. Escaping symlink inside references/ linked from SKILL.md
             esc_link = refs / "link.md"
-            os.symlink("../../outside_secret.md", esc_link)
+            os.symlink(outside_secret, esc_link)
             skill_md.write_text(header + "See [sym](references/link.md).\n", encoding="utf-8")
             res3 = run_check(pkg)
             self.assertEqual(res3.returncode, 2, msg=res3.stdout + res3.stderr)
@@ -681,7 +703,7 @@ class TestSkillLoopEngine(unittest.TestCase):
             dangling_top.unlink()
             dangling_ref.unlink()
             sym_root = base / "sym-pkg"
-            os.symlink(pkg, sym_root)
+            os.symlink(pkg, sym_root, target_is_directory=True)
             prev_dont_write = sys.dont_write_bytecode
             sys.dont_write_bytecode = True
             try:
@@ -777,6 +799,64 @@ class TestSkillLoopEngine(unittest.TestCase):
             self.assertIn("portable leak (private_ip) in notes.txt", res.stdout)
             self.assertIn("portable leak (host_path) in DATAFILE", res.stdout)
             self.assertNotIn("blob.bin", res.stdout)
+
+    def test_exclusive_file_lock_windows_reentrant_offset_and_threads(self):
+        from concurrent.futures import ThreadPoolExecutor
+        import errno
+
+        class FakeMsvcrt:
+            LK_NBLCK = "nblck"
+            LK_UNLCK = "unlck"
+
+            def __init__(self):
+                self.locked = False
+                self.acquires = 0
+                self.releases = 0
+                self.offsets = []
+
+            def locking(self, fd, mode, nbytes):
+                offset = os.lseek(fd, 0, os.SEEK_CUR)
+                self.offsets.append((mode, offset, nbytes))
+                if mode == self.LK_NBLCK:
+                    if offset != 0 or nbytes != 1:
+                        raise AssertionError(f"bad lock range: {offset}/{nbytes}")
+                    if self.locked:
+                        raise OSError(errno.EACCES, "already locked")
+                    self.locked = True
+                    self.acquires += 1
+                elif mode == self.LK_UNLCK:
+                    if offset != 0 or nbytes != 1 or not self.locked:
+                        raise AssertionError(f"bad unlock range: {offset}/{nbytes}")
+                    self.locked = False
+                    self.releases += 1
+                else:
+                    raise AssertionError(f"unexpected mode: {mode}")
+
+        fake = FakeMsvcrt()
+        with tempfile.TemporaryDirectory() as td:
+            lp = Path(td) / "g.json.lock"
+            with patch.object(graph_loop, "fcntl", None), patch.object(graph_loop, "msvcrt", fake):
+                with graph_loop._exclusive_file_lock(lp):
+                    with graph_loop._exclusive_file_lock(lp):
+                        self.assertTrue(fake.locked)
+                        self.assertEqual(lp.stat().st_size, 1)
+                    self.assertTrue(fake.locked)
+                self.assertFalse(fake.locked)
+                self.assertEqual(fake.acquires, 1)
+                self.assertEqual(fake.releases, 1)
+
+                def worker(_):
+                    for _ in range(5):
+                        with graph_loop._exclusive_file_lock(lp):
+                            self.assertTrue(fake.locked)
+                            self.assertEqual(lp.stat().st_size, 1)
+
+                with ThreadPoolExecutor(max_workers=8) as ex:
+                    list(ex.map(worker, range(8)))
+                self.assertFalse(fake.locked)
+                self.assertEqual(fake.acquires, 41)
+                self.assertEqual(fake.releases, 41)
+                self.assertTrue(all(off == 0 and n == 1 for _, off, n in fake.offsets))
 
     def test_stress_graph_iterative_dfs_5000_and_concurrent_flock(self):
         from concurrent.futures import ThreadPoolExecutor

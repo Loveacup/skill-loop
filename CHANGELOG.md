@@ -2,6 +2,13 @@
 
 All notable changes to `skill-loop` are documented in this file.
 
+## [2.4.2] - 2026-12-29
+
+### Windows portability fixes
+- `engine/graph_loop.py`: serialize same-process lock users with a reentrant per-path lock, open the lock file in binary read/write mode with a one-byte lock range at offset 0, and poll `msvcrt.locking` with `LK_NBLCK` instead of the ten-retry blocking `LK_LOCK` call. Exclusive interprocess locking and unlock semantics are preserved.
+- `engine/test_engine.py`: write the workspace manifest fixture in binary mode so Windows CRLF translation cannot change the asserted 12-byte/6-byte counts, and add a cross-platform regression for reentrant Windows locking at a stable offset.
+- `scripts/check.py`: parse frontmatter with line-ending-neutral `splitlines()` so CRLF skill files validate on Windows, with a CRLF regression fixture.
+
 ## [2.4.0] - 2026-12-27
 
 ### Engine hardening

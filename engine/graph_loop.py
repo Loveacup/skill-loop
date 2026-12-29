@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import errno
 import json
 import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
+import time
 
 try:
     import fcntl
@@ -207,23 +210,96 @@ def convergence_targets(graph: dict, completed_node_id: str) -> dict:
     }
 
 
+class _LockState:
+    __slots__ = ("rlock", "depth", "fh")
+
+    def __init__(self) -> None:
+        self.rlock = threading.RLock()
+        self.depth = 0
+        self.fh = None
+
+
+_LOCK_TABLE: dict[str, _LockState] = {}
+_LOCK_TABLE_GUARD = threading.Lock()
+
+
+def _lock_state(lock_path: Path) -> _LockState:
+    key = os.path.normcase(str(lock_path.resolve()))
+    with _LOCK_TABLE_GUARD:
+        state = _LOCK_TABLE.get(key)
+        if state is None:
+            state = _LockState()
+            _LOCK_TABLE[key] = state
+        return state
+
+
+def _open_lock_handle(lock_path: Path):
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    fh = os.fdopen(fd, "r+b")
+    try:
+        fh.seek(0, os.SEEK_END)
+        if fh.tell() == 0:
+            fh.write(b"\0")
+            fh.flush()
+        fh.seek(0)
+    except Exception:
+        fh.close()
+        raise
+    return fh
+
+
+def _acquire_os_lock(fh) -> None:
+    if fcntl is not None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+    elif msvcrt is not None:  # pragma: no cover - Windows fallback
+        # msvcrt.locking locks from the current file offset. LK_LOCK aborts after
+        # ten one-second retries; poll a non-blocking lock at offset 0 instead.
+        fh.seek(0)
+        while True:
+            try:
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError as exc:
+                if exc.errno not in (errno.EACCES, errno.EDEADLK, errno.EAGAIN):
+                    raise
+                time.sleep(0.05)
+    else:  # pragma: no cover - unsupported platform
+        raise RuntimeError("no file locking backend available")
+
+
+def _release_os_lock(fh) -> None:
+    if fcntl is not None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    elif msvcrt is not None:  # pragma: no cover - Windows fallback
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+
 @contextmanager
 def _exclusive_file_lock(lock_path: Path):
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+b") as fh:
-        if fcntl is not None:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        elif msvcrt is not None:  # pragma: no cover - Windows fallback
-            fh.seek(0)
-            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+    state = _lock_state(lock_path)
+    with state.rlock:
+        if state.depth == 0:
+            fh = _open_lock_handle(lock_path)
+            try:
+                _acquire_os_lock(fh)
+            except Exception:
+                fh.close()
+                raise
+            state.fh = fh
+        state.depth += 1
         try:
             yield
         finally:
-            if fcntl is not None:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-            elif msvcrt is not None:  # pragma: no cover - Windows fallback
-                fh.seek(0)
-                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+            state.depth -= 1
+            if state.depth == 0:
+                fh = state.fh
+                state.fh = None
+                try:
+                    _release_os_lock(fh)
+                finally:
+                    fh.close()
 
 
 def update_node_metrics(graph_path: Path, node_id: str, updates: dict) -> dict:
