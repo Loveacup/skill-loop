@@ -1,5 +1,7 @@
 # skill-loop
 
+[简体中文](README.zh-CN.md)
+
 Portable kernel for authoring, auditing, pruning, and evolving Agent Skills and agent instructions (`SKILL.md`, `AGENTS.md`, `SOUL.md`, automations, layered memory, and code repositories).
 
 Repository: [https://github.com/Loveacup/skill-loop](https://github.com/Loveacup/skill-loop) · [Changelog](CHANGELOG.md)

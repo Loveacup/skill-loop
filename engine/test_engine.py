@@ -585,6 +585,21 @@ class TestSkillLoopEngine(unittest.TestCase):
         for token in ("(v2.5)", "schema `2.5`", "14/14", "prevented_by", "verified_by", "contract tests"):
             self.assertIn(token, methodology.lower(), f"methodology missing: {token}")
         self.assertIn("## [2.5.0]", (pkg / "CHANGELOG.md").read_text(encoding="utf-8"))
+        zh_readme = pkg / "README.zh-CN.md"
+        self.assertTrue(zh_readme.is_file(), "missing README.zh-CN.md")
+        zh_readme_text = zh_readme.read_text(encoding="utf-8")
+        self.assertTrue(
+            any(0x3400 <= ord(ch) <= 0x9FFF for ch in zh_readme_text),
+            "README.zh-CN.md missing Chinese body",
+        )
+        self.assertIn("[English README](README.md)", zh_readme_text, "missing English README backlink")
+        zh_link = "[\u7b80\u4f53\u4e2d\u6587](README.zh-CN.md)"
+        readme_text = (pkg / "README.md").read_text(encoding="utf-8")
+        self.assertEqual(
+            readme_text.count(zh_link),
+            1,
+            "README.md must contain exactly one Chinese README interlink",
+        )
         for fp in sorted(pkg.rglob("*")):
             rel = fp.relative_to(pkg)
             if not fp.is_file() or any(part in (".git", "__pycache__") for part in rel.parts):
@@ -593,6 +608,10 @@ class TestSkillLoopEngine(unittest.TestCase):
             if b"\x00" in raw[:8192]:
                 continue
             text = raw.decode("utf-8", errors="replace")
+            if rel.as_posix() == "README.zh-CN.md":
+                continue
+            if rel.as_posix() == "README.md":
+                text = text.replace(zh_link, "")
             self.assertFalse(
                 any(0x3400 <= ord(ch) <= 0x9FFF for ch in text),
                 f"non-English public-tree text in {rel.as_posix()}",
