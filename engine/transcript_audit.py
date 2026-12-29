@@ -642,6 +642,12 @@ def _mask_conventional_test_path(value: str) -> str:
     return "/".join(kept)
 
 
+def _document_digest(text: str) -> str:
+    """Hash exact document text after normalizing CRLF/CR line endings."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
 def _trusted_document_digests(value: object) -> set[str]:
     """Return exact SHA-256 digests for explicitly trusted document texts.
 
@@ -670,7 +676,7 @@ def _trusted_document_digests(value: object) -> set[str]:
         if match:
             digests.add(match.group(1).lower())
         elif text:
-            digests.add(hashlib.sha256(text.encode("utf-8")).hexdigest())
+            digests.add(_document_digest(text))
     return digests
 
 
@@ -759,7 +765,7 @@ def check_eval_blinding(
     own_skill = Path(__file__).resolve().parent.parent / "SKILL.md"
     try:
         if own_skill.is_file():
-            trusted_digests.add(hashlib.sha256(own_skill.read_bytes()).hexdigest())
+            trusted_digests.add(_document_digest(own_skill.read_text(encoding="utf-8")))
     except OSError:
         pass
     prompt_values: list[str] = []
@@ -767,7 +773,7 @@ def check_eval_blinding(
     for item in (prompt, candidate_prompt):
         if isinstance(item, str):
             if item.strip():
-                digest = hashlib.sha256(item.encode("utf-8")).hexdigest()
+                digest = _document_digest(item)
                 if digest in trusted_digests:
                     skipped_trusted_docs += 1
                 else:
