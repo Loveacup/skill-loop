@@ -1,11 +1,11 @@
 {
-  "schema_version": "2.5",
+  "schema_version": "2.6",
   "name": "skill-loop-causal-graph",
   "description": "Portable Causal Failure Graph + Feedback Loop schema linking real failure modes, shared root causes, executable guards, regression tests, and pruned agent prose surfaces.",
   "nodes": [
     {
       "id": "meta:skill-loop",
-      "label": "skill-loop Kernel (v2.5.0)",
+      "label": "skill-loop Kernel (v2.6.0)",
       "kind": "meta"
     },
     {
@@ -195,6 +195,55 @@
     {
       "id": "test:v25_module_contracts",
       "label": "v2.5 Module Contract, Causal Graph & Portable Verification Tests",
+      "kind": "regression_test"
+    },
+    {
+      "id": "rc:eval_blinding_leakage",
+      "label": "Eval/test/judge/benchmark terms leak blinding via workspace paths, filenames, or candidate prompt",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:negative_control_order_and_verbosity_bias",
+      "label": "Negative-control regression, order-flipped A/B B/A comparisons, or bloat without probe gain promotes a winner",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:dropout_attrition_and_prompt_open_confusion",
+      "label": "Dropout/non-adherence flips promotion under ITT vs per-protocol or prompt-only files are counted as tool-opened",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:prose_only_rule_recurrence_without_code",
+      "label": "Recurring prose-only rules are not upgraded to code enforcers and architecture-eliminated rules are not retired",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "guard:eval_blinding_terms_audit",
+      "label": "Word-Boundary Eval-Blinding Term Audit with Precise allowed_domain_terms Exemption",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:negative_control_paired_order_and_verbosity_gate",
+      "label": "Negative-Control, Mandatory Paired A/B B/A Order Flip Tie, and Verbosity-Bias Gate",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:trajectory_opened_vs_in_prompt_and_itt_fail_closed",
+      "label": "Raw-Trajectory Tool-Opened vs In-Prompt-Only Audit and ITT-Before-Per-Protocol Dropout Fail-Closed Gate",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:rule_enforcer_audit_and_architecture_retirement",
+      "label": "Rule-Enforcer Audit (architecture/type/lint_ci/test/prose_only), Prose Upgrade and Architecture Retirement",
+      "kind": "guard"
+    },
+    {
+      "id": "test:v26_eval_hygiene_and_enforcers",
+      "label": "v2.6 Eval Hygiene, Paired Order, ITT/Opened Classification, and Rule-Enforcer Tests",
       "kind": "regression_test"
     }
   ],
@@ -684,6 +733,138 @@
       "to": "surface:skills",
       "type": "supersedes_prose",
       "reason": "Replaces prose-only mounted/catalog and supersession reminders with executable scope and sweep checks."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:eval_blinding_leakage",
+      "type": "caused_by",
+      "reason": "Candidate workspace and prompt leak eval terms."
+    },
+    {
+      "from": "meta:skill-loop",
+      "to": "rc:eval_blinding_leakage",
+      "type": "caused_by",
+      "reason": "Kernel ablation prompts can leak blinding terms."
+    },
+    {
+      "from": "guard:eval_blinding_terms_audit",
+      "to": "rc:eval_blinding_leakage",
+      "type": "prevented_by",
+      "reason": "Runner blocks unexempted eval-blinding terms before ablation."
+    },
+    {
+      "from": "test:v26_eval_hygiene_and_enforcers",
+      "to": "rc:eval_blinding_leakage",
+      "type": "verified_by",
+      "reason": "Offline positive/negative eval-blinding tests include test-runner exemption."
+    },
+    {
+      "from": "guard:eval_blinding_terms_audit",
+      "to": "surface:skills",
+      "type": "supersedes_prose",
+      "reason": "Code audit replaces prose-only blinding reminders."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:negative_control_order_and_verbosity_bias",
+      "type": "caused_by",
+      "reason": "Prompt variants can regress negative controls or look verbose."
+    },
+    {
+      "from": "surface:repos",
+      "to": "rc:negative_control_order_and_verbosity_bias",
+      "type": "caused_by",
+      "reason": "Paired comparisons can flip with order or bloat."
+    },
+    {
+      "from": "guard:negative_control_paired_order_and_verbosity_gate",
+      "to": "rc:negative_control_order_and_verbosity_bias",
+      "type": "prevented_by",
+      "reason": "Ratchet rejects negative-control regressions, order flips, missing orders, and verbosity bias."
+    },
+    {
+      "from": "test:v26_eval_hygiene_and_enforcers",
+      "to": "rc:negative_control_order_and_verbosity_bias",
+      "type": "verified_by",
+      "reason": "Offline paired order, bloat, and verbosity tests."
+    },
+    {
+      "from": "guard:negative_control_paired_order_and_verbosity_gate",
+      "to": "surface:repos",
+      "type": "supersedes_prose",
+      "reason": "Code gate replaces prose-only comparison hygiene."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:dropout_attrition_and_prompt_open_confusion",
+      "type": "caused_by",
+      "reason": "Missing replicates and prompt mentions distort tool-use attribution."
+    },
+    {
+      "from": "meta:skill-loop",
+      "to": "rc:dropout_attrition_and_prompt_open_confusion",
+      "type": "caused_by",
+      "reason": "Transcript accounting can confuse prompt injection with real opens."
+    },
+    {
+      "from": "guard:trajectory_opened_vs_in_prompt_and_itt_fail_closed",
+      "to": "rc:dropout_attrition_and_prompt_open_confusion",
+      "type": "prevented_by",
+      "reason": "Transcript parser separates opened vs in_prompt_only and ratchet checks ITT before per-protocol."
+    },
+    {
+      "from": "test:v26_eval_hygiene_and_enforcers",
+      "to": "rc:dropout_attrition_and_prompt_open_confusion",
+      "type": "verified_by",
+      "reason": "Offline raw-trajectory classification and dropout flip tests."
+    },
+    {
+      "from": "guard:trajectory_opened_vs_in_prompt_and_itt_fail_closed",
+      "to": "surface:skills",
+      "type": "supersedes_prose",
+      "reason": "Code audit replaces prose-only tool-use accounting."
+    },
+    {
+      "from": "surface:instructions",
+      "to": "rc:prose_only_rule_recurrence_without_code",
+      "type": "caused_by",
+      "reason": "Repeated prose rules without executable enforcers."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:prose_only_rule_recurrence_without_code",
+      "type": "caused_by",
+      "reason": "Rules stay prose-only after recurring failures."
+    },
+    {
+      "from": "surface:repos",
+      "to": "rc:prose_only_rule_recurrence_without_code",
+      "type": "caused_by",
+      "reason": "Root causes eliminated by architecture leave stale rules."
+    },
+    {
+      "from": "guard:rule_enforcer_audit_and_architecture_retirement",
+      "to": "rc:prose_only_rule_recurrence_without_code",
+      "type": "prevented_by",
+      "reason": "Retro audit upgrades recurring prose_only rules and retires architecture-eliminated rules."
+    },
+    {
+      "from": "test:v26_eval_hygiene_and_enforcers",
+      "to": "rc:prose_only_rule_recurrence_without_code",
+      "type": "verified_by",
+      "reason": "Offline enforcer audit upgrade and retirement tests."
+    },
+    {
+      "from": "guard:rule_enforcer_audit_and_architecture_retirement",
+      "to": "surface:instructions",
+      "type": "supersedes_prose",
+      "reason": "Enforcer audit replaces repeated prose rule edits."
+    },
+    {
+      "from": "guard:rule_enforcer_audit_and_architecture_retirement",
+      "to": "surface:repos",
+      "type": "supersedes_prose",
+      "reason": "Enforcer audit retires architecture-eliminated rules."
     }
   ]
 }

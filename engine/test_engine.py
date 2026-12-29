@@ -477,14 +477,14 @@ class TestSkillLoopEngine(unittest.TestCase):
 
     def test_graph_v24_schema_and_cross_layer_coverage(self):
         g = graph_loop.load_graph(ENGINE_DIR.parent / "graph.json")
-        self.assertEqual(g["schema_version"], "2.5")
+        self.assertEqual(g["schema_version"], "2.6")
         nodes_by_id = {n["id"]: n for n in g["nodes"]}
-        self.assertIn("v2.5.0", nodes_by_id["meta:skill-loop"]["label"])
+        self.assertIn("v2.6.0", nodes_by_id["meta:skill-loop"]["label"])
         self.assertEqual(graph_loop.validate_graph(g), [])
         cov = graph_loop.causal_coverage(g)
-        self.assertEqual(cov["total_root_causes"], 14)
-        self.assertEqual(cov["prevented_count"], 14)
-        self.assertEqual(cov["verified_count"], 14)
+        self.assertEqual(cov["total_root_causes"], 18)
+        self.assertEqual(cov["prevented_count"], 18)
+        self.assertEqual(cov["verified_count"], 18)
         self.assertEqual(cov["uncovered_root_causes"], [])
         self.assertEqual(cov["unverified_root_causes"], [])
 
@@ -538,9 +538,9 @@ class TestSkillLoopEngine(unittest.TestCase):
     def test_v25_module_contracts_graph_edges_and_skill_budget(self):
         pkg = ENGINE_DIR.parent
         skill_raw = (pkg / "SKILL.md").read_bytes()
-        self.assertLessEqual(len(skill_raw), 6000)
+        self.assertLess(len(skill_raw), 7000)
         skill_text = skill_raw.decode("utf-8")
-        self.assertRegex(skill_text, r"(?m)^version: 2\.5\.0$")
+        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.0$")
 
         soul = (pkg / "modules" / "soul.md").read_text(encoding="utf-8")
         self.assertIn("## 6. Compiled Entrypoint Sovereignty, Audience-Typed Archetypes & Asymmetric Channel Thin-Shells", soul)
@@ -582,9 +582,14 @@ class TestSkillLoopEngine(unittest.TestCase):
             self.assertIn(token, skill.lower(), f"skill module missing: {token}")
 
         methodology = (pkg / "references" / "methodology-loop.md").read_text(encoding="utf-8")
-        for token in ("(v2.5)", "schema `2.5`", "14/14", "prevented_by", "verified_by", "contract tests"):
+        for token in (
+            "(v2.5)", "schema `2.5`", "14/14", "(v2.6)", "schema `2.6`", "18/18",
+            "prevented_by", "verified_by", "contract tests", "verbosity_bias",
+        ):
             self.assertIn(token, methodology.lower(), f"methodology missing: {token}")
-        self.assertIn("## [2.5.0]", (pkg / "CHANGELOG.md").read_text(encoding="utf-8"))
+        changelog_text = (pkg / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn("## [2.5.0]", changelog_text)
+        self.assertIn("## [2.6.0]", changelog_text)
         zh_readme = pkg / "README.zh-CN.md"
         self.assertTrue(zh_readme.is_file(), "missing README.zh-CN.md")
         zh_readme_text = zh_readme.read_text(encoding="utf-8")
@@ -650,7 +655,7 @@ class TestSkillLoopEngine(unittest.TestCase):
                 self.assertTrue(any(e[1] == rc_id and e[2] == "prevented_by" for e in edges), rc_id)
                 self.assertTrue(any(e[1] == rc_id and e[2] == "verified_by" for e in edges), rc_id)
         cov = graph_loop.causal_coverage(g)
-        self.assertEqual(cov["total_root_causes"], len(new_rcs) + 10)
+        self.assertEqual(cov["total_root_causes"], 18)
         self.assertEqual(cov["prevented_count"], cov["total_root_causes"])
         self.assertEqual(cov["verified_count"], cov["total_root_causes"])
         self.assertEqual(cov["uncovered_root_causes"], [])
@@ -1774,6 +1779,745 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertEqual(res["verdict"], "TAINTED")
         self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
         self.assertLess(len(res["reason"]), 500)
+
+    def test_v26_eval_blinding_word_boundary_and_runner_gate(self):
+        ok = transcript_audit.check_eval_blinding(
+            workspace_paths=[
+                "docs/user_guide.md",
+                "src/latest_runner.py",
+                "notes/contest_rules.md",
+            ],
+            filenames=["latest_runner.py", "contest_rules.md", "evaluator.py"],
+            prompt="Polish the domain handbook and evaluate clarity carefully.",
+        )
+        self.assertTrue(ok["ok"], ok)
+        self.assertEqual(ok["violations"], [])
+
+        bad = transcript_audit.check_eval_blinding(
+            workspace_paths=["cases/eval_cases.json"],
+            filenames=["test_runner.py"],
+            prompt="Score the candidate benchmark arena",
+        )
+        self.assertFalse(bad["ok"])
+        for term in ("eval", "test", "score", "candidate", "benchmark", "arena"):
+            self.assertIn(term, bad["hits"])
+        fields = {(v["field"], v["term"]) for v in bad["violations"]}
+        self.assertIn(("path", "eval"), fields)
+        self.assertIn(("filename", "test"), fields)
+        self.assertIn(("prompt", "candidate"), fields)
+        self.assertIn(("prompt", "arena"), fields)
+
+        targeted_path = transcript_audit.check_eval_blinding(
+            candidate_paths=["tests/test_runner.py"],
+            candidate_prompt="Repair the test runner failure handling.",
+            allowed_domain_terms=["tests/test_runner.py"],
+        )
+        self.assertFalse(targeted_path["ok"])
+        self.assertEqual(targeted_path["hits"], ["test"])
+
+        targeted_token = transcript_audit.check_eval_blinding(
+            candidate_paths=["tests/test_runner.py"],
+            candidate_prompt="Repair the test runner failure handling.",
+            allowed_domain_terms=["test"],
+        )
+        self.assertTrue(targeted_token["ok"], targeted_token)
+
+        def fake_reps(**kw):
+            trial = {
+                "replicate": 1,
+                "final_text": "a",
+                "opened_files": [],
+                "usage": {"input": 1, "totalTokens": 2},
+                "file_audit": {},
+                "score": 1.0,
+                "scored": {
+                    "score": 1.0,
+                    "decision_pass_rate": 1.0,
+                    "per_criterion": {},
+                    "compare": {"compared": 1, "agree": 1, "ambiguous": 0, "mismatches": []},
+                },
+            }
+            return {
+                "trials": [trial],
+                "median_score": 1.0,
+                "spread": 0.0,
+                "avg_input_tokens": 1.0,
+                "avg_total_tokens": 2.0,
+                "avg_opened_files": 0.0,
+                "opened_counts": {},
+                "always_never_opened": [],
+            }
+
+        with tempfile.TemporaryDirectory() as td:
+            fixture = Path(td)
+            (fixture / "eval_probe.txt").write_text("x", encoding="utf-8")
+            sc = {
+                "id": "blind",
+                "mode": "sandbox",
+                "prompt": "Refactor runner control flow",
+                "conditions": {"A": "a"},
+                "criteria": [],
+            }
+            with self.assertRaises(ValueError) as ctx:
+                runner.run_ablation_cell(
+                    sc,
+                    "B",
+                    "sys",
+                    model="model/primary-a",
+                    n=1,
+                    fixture_dir=fixture,
+                    replicates_runner=fake_reps,
+                )
+            self.assertIn("eval blinding", str(ctx.exception))
+            sc_ok = dict(sc, allowed_domain_terms=["eval_probe.txt"])
+            cell = runner.run_ablation_cell(
+                sc_ok,
+                "B",
+                "sys",
+                model="model/primary-a",
+                n=1,
+                fixture_dir=fixture,
+                replicates_runner=fake_reps,
+            )
+            self.assertTrue(cell["eval_blinding"]["ok"])
+            self.assertEqual(cell["eval_blinding"]["allowed_domain_terms"], ["eval_probe.txt"])
+
+    def test_v26_ratchet_negative_control_bloat_and_verbosity_bias(self):
+        base = {
+            "median_score": 0.8,
+            "bytes": 4000,
+            "avg_total_tokens": 1000,
+            "negative_control_score": 1.0,
+        }
+        rule = {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0}
+        cand = {
+            "median_score": 0.95,
+            "bytes": 1000,
+            "spread": 0.0,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+            "negative_control_score": 0.9,
+        }
+        res = autoresearch.decide_ratchet(base, cand, rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertIn("negative_control", res["reason"])
+
+        cand_ok = dict(cand, negative_control_score=1.0)
+        res = autoresearch.decide_ratchet(base, cand_ok, rule)
+        self.assertEqual(res["verdict"], "KEEP")
+
+        cand_bytes = dict(cand_ok, bytes=5000)
+        res = autoresearch.decide_ratchet(base, cand_bytes, rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertTrue(res["verbosity_bias"])
+        self.assertIn("verbosity_bias", res["reason"])
+        self.assertIn("1.25", res["reason"])
+
+        cand_below = dict(cand_ok, bytes=4900)
+        res = autoresearch.decide_ratchet(base, cand_below, rule)
+        self.assertEqual(res["verdict"], "KEEP")
+
+        cand_tokens = dict(cand_ok, bytes=1000, avg_total_tokens=1250)
+        res = autoresearch.decide_ratchet(base, cand_tokens, rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertTrue(res["verbosity_bias"])
+        self.assertIn("tokens", res["reason"])
+
+        cand_probe = dict(cand_tokens, objective_probe_gain=True)
+        res = autoresearch.decide_ratchet(base, cand_probe, rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertFalse(res["verbosity_bias"])
+        self.assertIn("significant_bloat", res["reason"])
+
+        base_probe = dict(base, objective_probe_score=0.4)
+        cand_score_probe = dict(cand_tokens, objective_probe_score=0.8)
+        res = autoresearch.decide_ratchet(base_probe, cand_score_probe, rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertFalse(res["verbosity_bias"])
+
+        opt_rule = {
+            "mode": "optimize",
+            "max_bytes": 10000,
+            "min_gain": 0.02,
+            "max_spread": 0.0,
+        }
+        base_opt = {"median_score": 0.8, "bytes": 4000, "negative_control_score": 1.0}
+        cand_opt_nc = {
+            "median_score": 0.95,
+            "bytes": 1000,
+            "spread": 0.0,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+            "negative_control_score": 0.5,
+        }
+        res = autoresearch.decide_ratchet(base_opt, cand_opt_nc, opt_rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertIn("negative_control", res["reason"])
+
+        cand_opt_bloat = dict(cand_opt_nc, negative_control_score=1.0, bytes=5000)
+        res = autoresearch.decide_ratchet(base_opt, cand_opt_bloat, opt_rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertTrue(res["verbosity_bias"])
+
+    def test_v26_paired_order_normalization_flip_tie_missing_and_suite(self):
+        forward = {
+            "A": {"median_score": 0.6, "sys_bytes": 1000, "avg_total_tokens": 100},
+            "B": {"median_score": 0.9, "sys_bytes": 1000, "avg_total_tokens": 100},
+        }
+        reverse = {
+            "A": {"median_score": 0.5, "sys_bytes": 1000, "avg_total_tokens": 100},
+            "B": {"median_score": 0.7, "sys_bytes": 1000, "avg_total_tokens": 100},
+        }
+        confirmed = autoresearch.evaluate_paired_ab_ba(forward, reverse)
+        self.assertEqual(confirmed["status"], "CONFIRMED_B")
+        self.assertTrue(confirmed["promote"])
+        self.assertEqual(confirmed["winner"], "B")
+        self.assertAlmostEqual(confirmed["normalized_delta"], 0.25, places=6)
+
+        flip_forward = {"A": 0.5, "B": 0.8}
+        flip_reverse = {"A": 0.8, "B": 0.6}
+        flipped = autoresearch.evaluate_paired_ab_ba(flip_forward, flip_reverse)
+        self.assertEqual(flipped["status"], "TIE_ORDER_FLIP")
+        self.assertTrue(flipped["order_flip"])
+        self.assertFalse(flipped["promote"])
+        self.assertEqual(flipped["winner"], "tie")
+
+        missing = autoresearch.evaluate_paired_ab_ba(flip_forward, None)
+        self.assertEqual(missing["status"], "MISSING_ORDER")
+        self.assertTrue(missing["missing_order"])
+        self.assertFalse(missing["promote"])
+
+        missing_arm = autoresearch.evaluate_paired_ab_ba(flip_forward, {"A": 0.5})
+        self.assertEqual(missing_arm["status"], "MISSING_ORDER")
+        self.assertFalse(missing_arm["promote"])
+
+        tie = autoresearch.evaluate_paired_ab_ba({"A": 0.5, "B": 0.5}, {"A": 0.5, "B": 0.5})
+        self.assertEqual(tie["status"], "TIE_EQUAL")
+        self.assertFalse(tie["promote"])
+
+        bias_forward = {
+            "A": {"median_score": 0.5, "sys_bytes": 1000},
+            "B": {"median_score": 0.9, "sys_bytes": 1500},
+        }
+        bias_reverse = {
+            "A": {"median_score": 0.5, "sys_bytes": 1000},
+            "B": {"median_score": 0.9, "sys_bytes": 1500},
+        }
+        bias = autoresearch.evaluate_paired_ab_ba(bias_forward, bias_reverse)
+        self.assertEqual(bias["status"], "VERBOSITY_BIAS")
+        self.assertTrue(bias["verbosity_bias"])
+        self.assertFalse(bias["promote"])
+
+        probe_forward = {
+            "A": {"median_score": 0.5, "sys_bytes": 1000},
+            "B": {"median_score": 0.9, "sys_bytes": 1500, "objective_probe_gain": True},
+        }
+        probe_reverse = {
+            "A": {"median_score": 0.5, "sys_bytes": 1000},
+            "B": {"median_score": 0.9, "sys_bytes": 1500, "objective_probe_gain": True},
+        }
+        probed = autoresearch.evaluate_paired_ab_ba(probe_forward, probe_reverse)
+        self.assertEqual(probed["status"], "CONFIRMED_B")
+        self.assertFalse(probed["verbosity_bias"])
+        self.assertTrue(probed["promote"])
+
+        base = {"median_score": 0.6, "bytes": 1000}
+        rule = {
+            "mode": "prune",
+            "max_drop": 0.0,
+            "max_spread": 0.0,
+            "require_paired_ab_ba": True,
+        }
+        cand = {
+            "median_score": 0.9,
+            "bytes": 1000,
+            "spread": 0.0,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+        }
+        res = autoresearch.decide_ratchet(base, cand, rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "NO_ENTRY"))
+        self.assertIn("missing paired", res["reason"])
+
+        res = autoresearch.decide_ratchet(base, dict(cand, paired_validation=flipped), rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertIn("TIE_ORDER_FLIP", res["reason"])
+
+        res = autoresearch.decide_ratchet(base, dict(cand, paired_validation=missing), rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "NO_ENTRY"))
+
+        res = autoresearch.decide_ratchet(base, dict(cand, paired_validation=confirmed), rule)
+        self.assertEqual(res["verdict"], "KEEP")
+
+        calls = []
+
+        def make_fake_cell(flip=False):
+            def fake_cell(sc, cond, prompt, **kw):
+                order = kw.get("order")
+                calls.append((cond, order))
+                if cond == "A":
+                    if flip:
+                        score = 0.5 if order == "AB" else 0.9
+                    else:
+                        score = 0.6 if order == "AB" else 0.5
+                elif cond == "B":
+                    if flip:
+                        score = 0.9 if order == "AB" else 0.5
+                    else:
+                        score = 0.9 if order == "AB" else 0.7
+                else:
+                    score = 0.4
+                itt = {
+                    "n_allocated": 1,
+                    "n_observed": 1,
+                    "n_dropped": 0,
+                    "n_non_adherent": 0,
+                    "scores": [score],
+                    "mean_score": score,
+                    "median_score": score,
+                }
+                pp = {
+                    "n_allocated": 1,
+                    "n_completed": 1,
+                    "n_excluded": 0,
+                    "scores": [score],
+                    "mean_score": score,
+                    "median_score": score,
+                }
+                return {
+                    "scenario": sc["id"],
+                    "cond": cond,
+                    "order": order,
+                    "mode": "sandbox",
+                    "sys_bytes": 1000,
+                    "median_score": score,
+                    "spread": 0.0,
+                    "agreement_rate": 1.0,
+                    "compared": 1,
+                    "agreed": 1,
+                    "ambiguous": 0,
+                    "avg_opened_files": 0.0,
+                    "always_never_opened": [],
+                    "avg_input_tokens": 100,
+                    "avg_total_tokens": 100,
+                    "criterion_failures": {},
+                    "out_of_sandbox_reads": 0,
+                    "objective_probe_gain": False,
+                    "negative_control_score": 1.0,
+                    "itt_summary": itt,
+                    "per_protocol_summary": pp,
+                }
+
+            return fake_cell
+
+        scenario = {
+            "id": "S",
+            "mode": "sandbox",
+            "prompt": "Refactor runner control flow",
+            "conditions": {"A": "a", "B": "b", "C": "c"},
+        }
+        protocol = {
+            "replicates_per_cell": 1,
+            "ratchet_rule": {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0},
+        }
+        with tempfile.TemporaryDirectory() as td:
+            calls.clear()
+            with patch.object(runner, "run_ablation_cell", side_effect=make_fake_cell(False)):
+                out = runner.run_ablation_suite(
+                    [scenario], protocol, Path(td) / "run1", max_workers=1
+                )
+            self.assertEqual(
+                sorted(calls),
+                sorted(
+                    [
+                        ("A", "AB"),
+                        ("B", "AB"),
+                        ("A", "BA"),
+                        ("B", "BA"),
+                        ("C", None),
+                    ]
+                ),
+            )
+            self.assertEqual(out["verdicts"]["S"]["paired_validation"]["status"], "CONFIRMED_B")
+            self.assertEqual(out["verdicts"]["S"]["ratchet"]["verdict"], "KEEP")
+            with patch.object(runner, "run_ablation_cell", side_effect=make_fake_cell(True)):
+                out_flip = runner.run_ablation_suite(
+                    [scenario], protocol, Path(td) / "run2", max_workers=1
+                )
+            self.assertEqual(
+                out_flip["verdicts"]["S"]["paired_validation"]["status"], "TIE_ORDER_FLIP"
+            )
+            self.assertEqual(
+                out_flip["verdicts"]["S"]["ratchet"]["tombstone_tag"], "KEEP_BASE"
+            )
+            self.assertTrue((Path(td) / "run2" / "tombstones.jsonl").is_file())
+
+    def test_v26_trajectory_opened_vs_in_prompt_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            sb = Path(td)
+            docs = sb / "docs"
+            docs.mkdir()
+            for name in ("opened.md", "prompt_only.md", "mentioned.md", "failed_read.md"):
+                (docs / name).write_text(name, encoding="utf-8")
+            events = [
+                {
+                    "type": "message_end",
+                    "message": {
+                        "role": "user",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "Use docs/prompt_only.md, docs/mentioned.md, and docs/opened.md.",
+                            }
+                        ],
+                    },
+                },
+                {
+                    "type": "tool_execution_start",
+                    "toolCallId": "r1",
+                    "toolName": "read",
+                    "args": {"path": str(docs / "opened.md")},
+                },
+                {
+                    "type": "tool_execution_end",
+                    "toolCallId": "r1",
+                    "toolName": "read",
+                    "isError": False,
+                },
+                {
+                    "type": "tool_execution_start",
+                    "toolCallId": "r2",
+                    "toolName": "read",
+                    "args": {"path": str(docs / "failed_read.md")},
+                },
+                {
+                    "type": "tool_execution_end",
+                    "toolCallId": "r2",
+                    "toolName": "read",
+                    "isError": True,
+                },
+                {
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "I opened docs/failed_read.md and docs/prompt_only.md.",
+                            }
+                        ],
+                    },
+                },
+            ]
+            raw = "\r\n".join(json.dumps(ev) for ev in events)
+            parsed = transcript_audit.parse_pi_transcript(raw, sandbox_root=sb)
+            self.assertEqual(parsed["opened_files"], ["docs/opened.md"])
+            self.assertIn("docs/prompt_only.md", parsed["in_prompt_only"])
+            self.assertIn("docs/mentioned.md", parsed["in_prompt_only"])
+            self.assertNotIn("docs/opened.md", parsed["in_prompt_only"])
+            self.assertNotIn("docs/failed_read.md", parsed["opened_files"])
+
+            audit = transcript_audit.audit_file_usage(
+                all_doc_files=[
+                    "docs/opened.md",
+                    "docs/prompt_only.md",
+                    "docs/mentioned.md",
+                    "docs/failed_read.md",
+                ],
+                opened_files=parsed["opened_files"],
+                injected_in_prompt=["docs/prompt_only.md"],
+                prompt_files=parsed["prompt_files"],
+                prompt_text="Also check docs/mentioned.md",
+            )
+            self.assertEqual(audit["opened"], ["docs/opened.md"])
+            self.assertIn("docs/prompt_only.md", audit["in_prompt_only"])
+            self.assertIn("docs/mentioned.md", audit["in_prompt_only"])
+            self.assertIn("docs/opened.md", audit["opened_and_in_prompt"])
+            self.assertNotIn("docs/prompt_only.md", audit["opened"])
+            self.assertEqual(len(audit["leak_warnings"]), 1)
+
+    def test_v26_dropout_itt_before_per_protocol_fail_closed(self):
+        summary = autoresearch.summarize_itt_and_per_protocol(
+            [{"score": 1.0}, {"score": 1.0}, {"dropped": True}]
+        )
+        self.assertEqual(list(summary.keys())[:2], ["itt_summary", "per_protocol_summary"])
+        self.assertEqual(summary["itt_summary"]["n_allocated"], 3)
+        self.assertEqual(summary["itt_summary"]["n_dropped"], 1)
+        self.assertAlmostEqual(summary["itt_summary"]["mean_score"], 0.6667, places=4)
+        self.assertEqual(summary["per_protocol_summary"]["n_completed"], 2)
+        self.assertAlmostEqual(summary["per_protocol_summary"]["mean_score"], 1.0, places=4)
+
+        base = {"median_score": 0.7, "bytes": 4000}
+        rule = {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0}
+        cand = {
+            "median_score": 1.0,
+            "bytes": 1000,
+            "spread": 0.0,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+            "trials": [{"score": 1.0}, {"score": 1.0}, {"dropped": True}],
+        }
+        res = autoresearch.decide_ratchet(base, cand, rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "NO_ENTRY"))
+        self.assertIn("dropout", res["reason"])
+        self.assertIn("itt_summary", res)
+        self.assertIn("per_protocol_summary", res)
+        keys = list(res.keys())
+        self.assertLess(keys.index("itt_summary"), keys.index("per_protocol_summary"))
+        self.assertEqual(res["itt_summary"]["n_allocated"], 3)
+        self.assertEqual(res["per_protocol_summary"]["n_completed"], 2)
+
+        base_ok = {"median_score": 0.5, "bytes": 4000}
+        res_ok = autoresearch.decide_ratchet(base_ok, cand, rule)
+        self.assertEqual(res_ok["verdict"], "KEEP")
+        self.assertEqual(res_ok["itt_summary"]["n_allocated"], 3)
+        self.assertEqual(res_ok["per_protocol_summary"]["n_completed"], 2)
+
+        cand_nonadherent = dict(
+            cand,
+            trials=[{"score": 1.0}, {"score": 0.0, "non_adherent": True}],
+        )
+        res_nad = autoresearch.decide_ratchet(base, cand_nonadherent, rule)
+        self.assertEqual((res_nad["verdict"], res_nad["tombstone_tag"]), ("DISCARD", "NO_ENTRY"))
+        self.assertIn("non-adherence", res_nad["reason"])
+        self.assertEqual(res_nad["itt_summary"]["n_non_adherent"], 1)
+        self.assertEqual(res_nad["per_protocol_summary"]["n_completed"], 1)
+
+        def fake_reps(**kw):
+            t1 = {
+                "replicate": 1,
+                "final_text": "a",
+                "opened_files": [],
+                "usage": {"input": 1, "totalTokens": 2},
+                "file_audit": {},
+                "score": 1.0,
+                "scored": {
+                    "score": 1.0,
+                    "decision_pass_rate": 1.0,
+                    "per_criterion": {},
+                    "compare": {"compared": 1, "agree": 1, "ambiguous": 0, "mismatches": []},
+                },
+            }
+            t2 = {
+                "replicate": 2,
+                "final_text": "",
+                "opened_files": [],
+                "usage": {"input": 1, "totalTokens": 2},
+                "file_audit": {},
+                "dropped": True,
+                "scored": {
+                    "score": None,
+                    "decision_pass_rate": 0.0,
+                    "per_criterion": {},
+                    "compare": {"compared": 0, "agree": 0, "ambiguous": 0, "mismatches": []},
+                },
+            }
+            return {
+                "trials": [t1, t2],
+                "median_score": 1.0,
+                "spread": 0.0,
+                "avg_input_tokens": 1.0,
+                "avg_total_tokens": 2.0,
+                "avg_opened_files": 0.0,
+                "opened_counts": {},
+                "always_never_opened": [],
+            }
+
+        sc = {"id": "drop", "mode": "sandbox", "prompt": "Refactor control flow", "criteria": []}
+        cell = runner.run_ablation_cell(
+            sc, "B", "sys", model="model/primary-a", n=2, replicates_runner=fake_reps
+        )
+        self.assertEqual(cell["n_dropped"], 1)
+        self.assertEqual(cell["itt_summary"]["n_allocated"], 2)
+        self.assertEqual(cell["itt_summary"]["mean_score"], 0.5)
+        self.assertEqual(cell["per_protocol_summary"]["mean_score"], 1.0)
+
+    def test_v26_rule_enforcer_audit_and_retro_cli(self):
+        rules = [
+            {"id": "prose-once", "enforcer": "prose_only", "failure_count": 1},
+            {"id": "prose-repeat", "enforcer": "prose_only", "failure_count": 2},
+            {
+                "id": "arch-retire",
+                "enforcer": "architecture",
+                "failure_count": 0,
+                "architecture_eliminated": True,
+            },
+            {
+                "id": "arch-remediation",
+                "enforcer": "type",
+                "remediation": {"layer": "architecture"},
+            },
+            {"id": "code-arch", "enforcer": "architecture"},
+            {"id": "code-type", "enforcer": "type"},
+            {"id": "code-lint", "enforcer": "lint_ci"},
+            {"id": "code-test", "enforcer": "test"},
+            {"id": "bad-enf", "enforcer": "vibes"},
+        ]
+        audit = retro.audit_rule_enforcers(rules)
+        by_id = {item["id"]: item for item in audit["results"]}
+        self.assertEqual(by_id["prose-once"]["verdict"], "OBSERVE")
+        self.assertEqual(by_id["prose-repeat"]["verdict"], "UPGRADE_REQUIRED")
+        self.assertEqual(by_id["arch-retire"]["verdict"], "RETIRE_CANDIDATE")
+        self.assertEqual(by_id["arch-remediation"]["verdict"], "RETIRE_CANDIDATE")
+        for rid in ("code-arch", "code-type", "code-lint", "code-test"):
+            self.assertEqual(by_id[rid]["verdict"], "ENFORCED")
+        self.assertEqual(by_id["bad-enf"]["verdict"], "INVALID_ENFORCER")
+        self.assertEqual(audit["upgrade_required"], ["prose-repeat"])
+        self.assertEqual(audit["retire_candidates"], ["arch-retire", "arch-remediation"])
+        self.assertEqual(
+            set(audit["enforced"]), {"code-arch", "code-type", "code-lint", "code-test"}
+        )
+        self.assertEqual(audit["invalid"], ["bad-enf"])
+        self.assertTrue(audit["action_required"])
+        self.assertEqual(audit["verdict_counts"]["UPGRADE_REQUIRED"], 1)
+        self.assertEqual(audit["verdict_counts"]["RETIRE_CANDIDATE"], 2)
+
+        audit_ext = retro.audit_rule_enforcers(
+            [
+                {"id": "r-ext", "enforcer": "prose_only", "failure_count": 1},
+                {"id": "r-one", "enforcer": "prose_only"},
+            ],
+            failure_history={
+                "r-ext": [{"status": "failed"}, {"status": "failed"}],
+                "r-one": [{"status": "ok"}],
+            },
+        )
+        ext_by_id = {item["id"]: item for item in audit_ext["results"]}
+        self.assertEqual(ext_by_id["r-ext"]["failure_count"], 2)
+        self.assertEqual(ext_by_id["r-ext"]["verdict"], "UPGRADE_REQUIRED")
+        self.assertEqual(ext_by_id["r-one"]["failure_count"], 0)
+        self.assertEqual(ext_by_id["r-one"]["verdict"], "OBSERVE")
+
+        audit_list_hist = retro.audit_rule_enforcers(
+            [{"id": "r-list", "enforcer": "prose_only"}],
+            failure_history=[
+                {"rule_id": "r-list", "failed": True},
+                {"rule_id": "r-list", "failed": True},
+            ],
+        )
+        self.assertEqual(audit_list_hist["upgrade_required"], ["r-list"])
+
+        audit_clean = retro.audit_rule_enforcers(
+            [{"id": "c1", "enforcer": "test", "failure_count": 0}]
+        )
+        self.assertFalse(audit_clean["action_required"])
+        self.assertEqual(audit_clean["enforced"], ["c1"])
+
+        audit_arch = retro.audit_rule_enforcers(
+            [
+                {
+                    "id": "a1",
+                    "enforcer": "prose_only",
+                    "failure_count": 9,
+                    "root_cause_status": "architecture_eliminated",
+                },
+                {"id": "a2", "enforcer": "test", "category": "architecture"},
+            ]
+        )
+        self.assertEqual(audit_arch["retire_candidates"], ["a1", "a2"])
+
+        with tempfile.TemporaryDirectory() as td:
+            tf = Path(td) / "traces.jsonl"
+            rows = [
+                {
+                    "id": "e1",
+                    "layer": "skills",
+                    "root_cause": "rc-a",
+                    "rule_id": "rule-a",
+                    "enforcer": "prose_only",
+                },
+                {
+                    "id": "e2",
+                    "layer": "skills",
+                    "root_cause": "rc-a",
+                    "rule_id": "rule-a",
+                    "enforcer": "prose_only",
+                },
+                {
+                    "id": "e3",
+                    "layer": "skills",
+                    "root_cause": "rc-b",
+                    "rule_id": "rule-b",
+                    "enforcer": "prose_only",
+                    "category": "architecture",
+                },
+            ]
+            tf.write_text("\r\n".join(json.dumps(r) for r in rows) + "\r\n", encoding="utf-8")
+            out, err = io.StringIO(), io.StringIO()
+            with patch("sys.stdout", out), patch("sys.stderr", err):
+                rc = retro.main(["--input", str(tf), "--audit-enforcers", "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(out.getvalue())
+            self.assertIn("rule_enforcer_audit", payload)
+            cli_audit = payload["rule_enforcer_audit"]
+            self.assertIn("rule-a", cli_audit["upgrade_required"])
+            self.assertIn("rule-b", cli_audit["retire_candidates"])
+
+            rules_path = Path(td) / "rules.json"
+            rules_path.write_text(
+                json.dumps([{"id": "p", "enforcer": "prose_only", "failure_count": 2}]),
+                encoding="utf-8",
+            )
+            out2 = io.StringIO()
+            with patch("sys.stdout", out2):
+                rc2 = retro.main(
+                    ["--input", str(tf), "--rules", str(rules_path), "--json"]
+                )
+            self.assertEqual(rc2, 0)
+            self.assertIn("p", json.loads(out2.getvalue())["rule_enforcer_audit"]["upgrade_required"])
+
+    def test_v26_graph_18_of_18_and_skill_budget_below_7000(self):
+        pkg = ENGINE_DIR.parent
+        skill_raw = (pkg / "SKILL.md").read_bytes()
+        self.assertLess(len(skill_raw), 7000)
+        skill_text = skill_raw.decode("utf-8")
+        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.0$")
+        readme = (pkg / "README.md").read_text(encoding="utf-8")
+        self.assertIn("v2.6.0", readme)
+        self.assertIn("verbosity_bias", readme)
+        zh = (pkg / "README.zh-CN.md").read_text(encoding="utf-8")
+        self.assertIn("v2.6.0", zh)
+        self.assertIn("[English README](README.md)", zh)
+        changelog = (pkg / "CHANGELOG.md").read_text(encoding="utf-8")
+        self.assertIn("## [2.6.0]", changelog)
+
+        g = graph_loop.load_graph(pkg / "graph.json")
+        self.assertEqual(g["schema_version"], "2.6")
+        self.assertEqual(graph_loop.validate_graph(g), [])
+        nodes = {n["id"]: n for n in g["nodes"]}
+        edges = {(e["from"], e["to"], e["type"]) for e in g["edges"]}
+        self.assertIn("v2.6.0", nodes["meta:skill-loop"]["label"])
+        new_rcs = (
+            "rc:eval_blinding_leakage",
+            "rc:negative_control_order_and_verbosity_bias",
+            "rc:dropout_attrition_and_prompt_open_confusion",
+            "rc:prose_only_rule_recurrence_without_code",
+        )
+        new_guards = (
+            "guard:eval_blinding_terms_audit",
+            "guard:negative_control_paired_order_and_verbosity_gate",
+            "guard:trajectory_opened_vs_in_prompt_and_itt_fail_closed",
+            "guard:rule_enforcer_audit_and_architecture_retirement",
+        )
+        for rc_id, guard_id in zip(new_rcs, new_guards):
+            self.assertEqual(nodes[rc_id]["kind"], "root_cause")
+            self.assertEqual(nodes[rc_id]["scope"], "INV")
+            self.assertEqual(nodes[guard_id]["kind"], "guard")
+            self.assertIn((guard_id, rc_id, "prevented_by"), edges)
+            self.assertIn(("test:v26_eval_hygiene_and_enforcers", rc_id, "verified_by"), edges)
+            self.assertTrue(any(e[1] == rc_id and e[2] == "caused_by" for e in edges))
+            self.assertTrue(any(e[0] == guard_id and e[2] == "supersedes_prose" for e in edges))
+        for node in g["nodes"]:
+            if node.get("kind") == "root_cause":
+                rc_id = node["id"]
+                self.assertTrue(any(e[1] == rc_id and e[2] == "prevented_by" for e in edges), rc_id)
+                self.assertTrue(any(e[1] == rc_id and e[2] == "verified_by" for e in edges), rc_id)
+        cov = graph_loop.causal_coverage(g)
+        self.assertEqual(cov["total_root_causes"], 18)
+        self.assertEqual(cov["prevented_count"], 18)
+        self.assertEqual(cov["verified_count"], 18)
+        self.assertEqual(cov["uncovered_root_causes"], [])
+        self.assertEqual(cov["unverified_root_causes"], [])
 
 if __name__ == "__main__":
     unittest.main()

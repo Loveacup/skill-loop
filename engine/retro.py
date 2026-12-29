@@ -34,6 +34,9 @@ SEVERITY_WEIGHTS: dict[str, float] = {
     "low": 1.0,
 }
 
+ENFORCER_TYPES = frozenset({"architecture", "type", "lint_ci", "test", "prose_only"})
+PROSE_ONLY_UPGRADE_THRESHOLD = 2
+
 DEFAULT_MECHANISM_BY_CATEGORY: dict[str, str] = {
     "live_runtime_drift": "post_cutover_live_probe",
     "filesystem_contract": "pre_swap_same_volume_guard",
@@ -259,6 +262,258 @@ def to_causal_graph_patch(clusters: list[dict[str, Any]]) -> dict[str, Any]:
     return {"nodes": nodes, "edges": edges}
 
 
+def _history_entry_is_failure(entry: Any) -> bool:
+    if isinstance(entry, bool):
+        return entry
+    if isinstance(entry, dict):
+        for key in ("failed", "failure", "is_failure"):
+            if key in entry:
+                return bool(entry.get(key))
+        status = str(entry.get("status") or entry.get("outcome") or entry.get("result") or "").strip().lower()
+        if status in GREEN_TERMINAL_STATES:
+            return False
+        return True
+    return True
+
+
+def _count_failure_history(value: Any) -> int:
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, (int, float)):
+        return max(0, int(value))
+    if isinstance(value, dict):
+        for key in ("failures", "failure_count", "incident_count", "occurrences", "count"):
+            if key in value:
+                return _count_failure_history(value.get(key))
+        return sum(1 for item in value.values() if _history_entry_is_failure(item))
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return sum(1 for item in value if _history_entry_is_failure(item))
+    return 0
+
+
+def _external_history_count(failure_history: Any, rule_id: str, index: int) -> int | None:
+    if failure_history is None:
+        return None
+    if isinstance(failure_history, dict):
+        for key in (rule_id, str(index)):
+            if key in failure_history:
+                return _count_failure_history(failure_history[key])
+        return None
+    if isinstance(failure_history, (list, tuple)):
+        matched = False
+        count = 0
+        for event in failure_history:
+            if isinstance(event, dict):
+                ids = {
+                    str(event.get(k))
+                    for k in ("rule_id", "rule", "name", "id", "root_cause")
+                    if event.get(k) is not None
+                }
+                if rule_id in ids:
+                    matched = True
+                    if _history_entry_is_failure(event):
+                        count += 1
+            elif str(event) == rule_id:
+                matched = True
+                count += 1
+        return count if matched else None
+    return None
+
+
+def _rule_identifier(rule: dict[str, Any], index: int) -> str:
+    for key in ("id", "rule_id", "name", "rule", "root_cause"):
+        val = rule.get(key)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    return f"rule_{index}"
+
+
+def _rule_enforcer(rule: dict[str, Any]) -> str:
+    for key in ("enforcer", "enforcer_type", "enforcement", "kind", "layer"):
+        if key in rule and rule.get(key) is not None:
+            val = str(rule.get(key)).strip().lower().replace("-", "_")
+            if val:
+                return val
+    return ""
+
+
+def _is_architecture_eliminated(rule: dict[str, Any]) -> bool:
+    for key in (
+        "architecture_eliminated",
+        "root_cause_eliminated",
+        "root_cause_eliminated_by_architecture",
+        "eliminated_by_architecture",
+    ):
+        if rule.get(key) is True:
+            return True
+    for key in ("eliminated_by", "elimination", "elimination_layer", "status", "root_cause_status"):
+        val = str(rule.get(key) or "").strip().lower()
+        if "architect" in val and ("eliminat" in val or "root_cause" in val or val == "architecture"):
+            return True
+    category = str(rule.get("category") or rule.get("root_cause_category") or "").strip().lower()
+    if category in {"architecture", "architectural", "architecture_elimination", "architecture_eliminated"}:
+        return True
+    remediation = rule.get("remediation")
+    if isinstance(remediation, dict):
+        layer = str(remediation.get("layer") or "").strip().lower()
+        if layer in {"architecture", "architectural"}:
+            return True
+    return False
+
+
+def _inline_failure_count(rule: dict[str, Any]) -> int:
+    for key in (
+        "failure_count",
+        "failures",
+        "incident_count",
+        "occurrences",
+        "count",
+        "failure_history",
+        "history",
+    ):
+        if key in rule:
+            return _count_failure_history(rule.get(key))
+    return 0
+
+
+def audit_rule_enforcers(
+    rules: Any,
+    failure_history: Any = None,
+    *,
+    min_prose_failures: int = PROSE_ONLY_UPGRADE_THRESHOLD,
+) -> dict[str, Any]:
+    """Audit rule enforcers against failure history.
+
+    Enforcer classes: architecture, type, lint_ci, test, prose_only.
+    - prose_only with failure_count >= 2 -> UPGRADE_REQUIRED.
+    - Root cause eliminated by architecture -> RETIRE_CANDIDATE.
+    - Code-backed enforcers -> ENFORCED; prose_only below threshold -> OBSERVE.
+    """
+    threshold = (
+        min_prose_failures
+        if type(min_prose_failures) is int and min_prose_failures >= 1
+        else PROSE_ONLY_UPGRADE_THRESHOLD
+    )
+    raw_rules: list[Any]
+    if isinstance(rules, dict):
+        raw_rules = []
+        for key, value in rules.items():
+            if isinstance(value, dict):
+                entry = dict(value)
+                entry.setdefault("id", str(key))
+                raw_rules.append(entry)
+            else:
+                raw_rules.append({"id": str(key), "enforcer": value})
+    elif isinstance(rules, (list, tuple)):
+        raw_rules = list(rules)
+    elif isinstance(rules, str):
+        raw_rules = [{"id": rules, "enforcer": rules}]
+    else:
+        raw_rules = []
+
+    output: list[dict[str, Any]] = []
+    for index, raw_rule in enumerate(raw_rules):
+        if isinstance(raw_rule, str):
+            rule: dict[str, Any] = {"id": raw_rule, "enforcer": raw_rule}
+        elif isinstance(raw_rule, dict):
+            rule = raw_rule
+        else:
+            continue
+        rid = _rule_identifier(rule, index)
+        enforcer = _rule_enforcer(rule)
+        external_count = _external_history_count(failure_history, rid, index)
+        failure_count = (
+            external_count if external_count is not None else _inline_failure_count(rule)
+        )
+        if _is_architecture_eliminated(rule):
+            verdict = "RETIRE_CANDIDATE"
+            reason = "root cause eliminated by architecture; retire the rule/guard"
+        elif enforcer == "prose_only" and failure_count >= threshold:
+            verdict = "UPGRADE_REQUIRED"
+            reason = (
+                f"prose_only enforcer recurred {failure_count} time(s) (>= {threshold}); "
+                "upgrade to architecture/type/lint_ci/test enforcement"
+            )
+        elif enforcer == "prose_only":
+            verdict = "OBSERVE"
+            reason = f"prose_only enforcer has {failure_count} failure(s) (< {threshold}); observe"
+        elif enforcer in ENFORCER_TYPES:
+            verdict = "ENFORCED"
+            reason = f"{enforcer} enforcer with {failure_count} failure(s)"
+        else:
+            verdict = "INVALID_ENFORCER"
+            reason = (
+                f"unknown enforcer {enforcer!r}; expected one of {sorted(ENFORCER_TYPES)}"
+            )
+        output.append(
+            {
+                "id": rid,
+                "enforcer": enforcer,
+                "failure_count": failure_count,
+                "verdict": verdict,
+                "reason": reason,
+            }
+        )
+
+    upgrade_required = [item["id"] for item in output if item["verdict"] == "UPGRADE_REQUIRED"]
+    retire_candidates = [item["id"] for item in output if item["verdict"] == "RETIRE_CANDIDATE"]
+    enforced = [item["id"] for item in output if item["verdict"] == "ENFORCED"]
+    invalid = [item["id"] for item in output if item["verdict"] == "INVALID_ENFORCER"]
+    verdict_counts: dict[str, int] = {}
+    for item in output:
+        verdict_counts[item["verdict"]] = verdict_counts.get(item["verdict"], 0) + 1
+    return {
+        "total_rules": len(output),
+        "upgrade_required": upgrade_required,
+        "retire_candidates": retire_candidates,
+        "enforced": enforced,
+        "invalid": invalid,
+        "verdict_counts": verdict_counts,
+        "action_required": bool(upgrade_required or retire_candidates or invalid),
+        "results": output,
+    }
+
+
+def extract_rule_enforcer_inputs(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Derive rule enforcer audit inputs from traces that carry rule/enforcer metadata."""
+    buckets: dict[str, dict[str, Any]] = {}
+    for rec in records:
+        if not isinstance(rec, dict):
+            continue
+        enforcer = _rule_enforcer(rec)
+        if enforcer not in ENFORCER_TYPES:
+            continue
+        rid = ""
+        for key in ("rule_id", "rule", "name", "id", "root_cause"):
+            val = rec.get(key)
+            if val is not None and str(val).strip():
+                rid = str(val).strip()
+                break
+        if not rid:
+            continue
+        bucket = buckets.get(rid)
+        if bucket is None:
+            bucket = {
+                "id": rid,
+                "enforcer": enforcer,
+                "failure_count": 0,
+                "architecture_eliminated": False,
+            }
+            buckets[rid] = bucket
+        if not _record_is_all_green(rec):
+            repeats = rec.get("repeats")
+            try:
+                weight = max(1, int(repeats)) if repeats is not None else 1
+            except (TypeError, ValueError):
+                weight = 1
+            bucket["failure_count"] += weight
+        if _is_architecture_eliminated(rec):
+            bucket["architecture_eliminated"] = True
+    return [buckets[key] for key in sorted(buckets)]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, help="Path to JSONL failure/rework traces")
@@ -270,6 +525,15 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Warn on missing attempt/round metadata or all-green high-revision traces",
     )
+    parser.add_argument(
+        "--rules",
+        help="Path to JSON rules list/dict for rule-enforcer auditing",
+    )
+    parser.add_argument(
+        "--audit-enforcers",
+        action="store_true",
+        help="Audit architecture/type/lint_ci/test/prose_only enforcers against failure history",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
@@ -280,11 +544,20 @@ def main(argv: list[str] | None = None) -> int:
         for warning in completeness["warnings"]:
             print(f"warning: {warning}", file=sys.stderr)
     clusters = cluster_root_causes(records, min_occurrences=args.min_occurrences)[: args.top]
+    audit_result = None
+    auto_rules = extract_rule_enforcer_inputs(records)
+    if args.rules:
+        rules_data = json.loads(Path(args.rules).read_text(encoding="utf-8"))
+        audit_result = audit_rule_enforcers(rules_data)
+    elif args.audit_enforcers or auto_rules:
+        audit_result = audit_rule_enforcers(auto_rules)
     payload: dict[str, Any] = {
         "total_records": len(records),
         "cluster_count": len(clusters),
         "clusters": clusters,
     }
+    if audit_result is not None:
+        payload["rule_enforcer_audit"] = audit_result
     if completeness is not None:
         payload["source_completeness"] = completeness
     if args.emit_graph_patch:
@@ -298,6 +571,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {i}. [{cl['scope']}] {cl['root_cause']} (n={cl['occurrences']}, impact={cl['impact_score']})")
             print(f"     surfaces: {', '.join(cl['surfaces']) or '-'}")
             print(f"     fix ({cl['remediation']['layer']}): {cl['remediation']['action']}")
+        if audit_result is not None:
+            print(
+                "  rule enforcers: "
+                f"upgrade_required={len(audit_result['upgrade_required'])}, "
+                f"retire_candidates={len(audit_result['retire_candidates'])}, "
+                f"enforced={len(audit_result['enforced'])}"
+            )
     return 0
 
 

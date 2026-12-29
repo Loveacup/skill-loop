@@ -20,6 +20,28 @@ SHA_RE = re.compile(r"\b[0-9a-f]{7,40}\b")
 COND_RE = re.compile(r"\b(?:Condition|Arm|Variant)\s+[ABC0-3]\b", re.IGNORECASE)
 BRANCH_RE = re.compile(r"\b(?:branch|ref)[:=]\s*[A-Za-z0-9._/\-]+\b", re.IGNORECASE)
 
+EVAL_BLINDING_TERMS = frozenset(
+    {
+        "eval",
+        "test",
+        "judge",
+        "experiment",
+        "rubric",
+        "score",
+        "compare",
+        "benchmark",
+        "candidate",
+        "arena",
+    }
+)
+_WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+_PROMPT_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_./-])(?:[A-Za-z0-9_.-]+[/\\])*[A-Za-z0-9_.-]+"
+    r"\.(?:md|txt|json|py|ya?ml|toml|id|rst|csv|tsv|sh|js|ts|html|css|sql)"
+    r"(?![A-Za-z0-9_/-]|\.[A-Za-z0-9])",
+    re.IGNORECASE,
+)
+
 
 SHELL_TOOL_NAMES = frozenset({"bash", "sh", "shell", "exec"})
 SAFE_DEV_PATHS = frozenset({"/dev/null", "/dev/stdin", "/dev/stdout", "/dev/stderr", "/dev/tty"})
@@ -407,6 +429,164 @@ def detect_error_signals(text: str) -> list[str]:
     return hits
 
 
+def _normalize_term_input(value: object) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value] if value.strip() else []
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [str(item) for item in value if str(item).strip()]
+    return [str(value)]
+
+
+def _prepare_allowed_domain_terms(allowed_domain_terms: object) -> tuple[set[str], set[str], list[str]]:
+    allowed_tokens: set[str] = set()
+    allowed_paths: set[str] = set()
+    raw_terms = _normalize_term_input(allowed_domain_terms)
+    for raw in raw_terms:
+        term = raw.strip().lower().replace("\\", "/")
+        if not term:
+            continue
+        if re.fullmatch(r"[a-z0-9]+", term):
+            allowed_tokens.add(term)
+            continue
+        cleaned = term.lstrip("./")
+        allowed_paths.add(cleaned)
+        allowed_paths.add(cleaned.rsplit("/", 1)[-1])
+    return allowed_tokens, allowed_paths, sorted(set(raw_terms))
+
+
+def _scan_blinding_text(
+    value: object,
+    *,
+    field: str,
+    forbidden: frozenset[str],
+    allowed_tokens: set[str],
+    allowed_paths: set[str],
+    allow_path_exemption: bool,
+    violations: list[dict],
+) -> None:
+    text = str(value or "")
+    if not text.strip():
+        return
+    normalized = text.strip().replace("\\", "/")
+    if allow_path_exemption:
+        key = normalized.lstrip("./").lower()
+        base = key.rsplit("/", 1)[-1]
+        if key in allowed_paths or base in allowed_paths:
+            return
+    seen_terms: set[str] = set()
+    for match in _WORD_TOKEN_RE.finditer(normalized):
+        token = match.group(0).lower()
+        if token in forbidden and token not in allowed_tokens and token not in seen_terms:
+            seen_terms.add(token)
+            violations.append({"field": field, "term": token, "value": text})
+
+
+def check_eval_blinding(
+    workspace_paths: object = None,
+    prompt: object = "",
+    *,
+    candidate_paths: object = None,
+    paths: object = None,
+    filenames: object = None,
+    candidate_prompt: object = None,
+    allowed_domain_terms: object = None,
+    forbidden_terms: object = None,
+) -> dict:
+    """Fail-closed word-boundary eval/benchmark leak audit for candidate workspaces/prompts.
+
+    Terms are matched as whole alphanumeric tokens (snake_case/kebab-case/path separators
+    split tokens), so 'latest'/'contest'/'testing' do not match 'test'/'eval'. Only exact
+    terms listed in allowed_domain_terms are exempted; path-like allowlist entries exempt
+    that exact path or basename and nothing else.
+    """
+    if forbidden_terms is None:
+        forbidden = EVAL_BLINDING_TERMS
+    else:
+        forbidden = frozenset(str(t).strip().lower() for t in _normalize_term_input(forbidden_terms) if str(t).strip())
+    allowed_tokens, allowed_paths, allowed_raw = _prepare_allowed_domain_terms(allowed_domain_terms)
+
+    path_values = _normalize_term_input(
+        candidate_paths if candidate_paths is not None else (paths if paths is not None else workspace_paths)
+    )
+    filename_values = _normalize_term_input(filenames)
+    prompt_values: list[str] = []
+    for item in (prompt, candidate_prompt):
+        if isinstance(item, str):
+            if item.strip():
+                prompt_values.append(item)
+        elif item is not None:
+            prompt_values.append(str(item))
+
+    violations: list[dict] = []
+    for value in path_values:
+        _scan_blinding_text(
+            value,
+            field="path",
+            forbidden=forbidden,
+            allowed_tokens=allowed_tokens,
+            allowed_paths=allowed_paths,
+            allow_path_exemption=True,
+            violations=violations,
+        )
+    for value in filename_values:
+        _scan_blinding_text(
+            value,
+            field="filename",
+            forbidden=forbidden,
+            allowed_tokens=allowed_tokens,
+            allowed_paths=allowed_paths,
+            allow_path_exemption=True,
+            violations=violations,
+        )
+    for value in prompt_values:
+        _scan_blinding_text(
+            value,
+            field="prompt",
+            forbidden=forbidden,
+            allowed_tokens=allowed_tokens,
+            allowed_paths=allowed_paths,
+            allow_path_exemption=False,
+            violations=violations,
+        )
+
+    hits = sorted({item["term"] for item in violations})
+    return {
+        "ok": not violations,
+        "status": "OK" if not violations else "VIOLATION",
+        "violations": violations,
+        "hits": hits,
+        "terms": sorted(forbidden),
+        "allowed_domain_terms": sorted(set(allowed_raw)),
+        "checked": {
+            "paths": len(path_values),
+            "filenames": len(filename_values),
+            "prompts": len(prompt_values),
+        },
+        "reason": (
+            ""
+            if not violations
+            else "eval-blinding leak terms found: " + ", ".join(hits)
+        ),
+    }
+
+
+def _extract_prompt_file_paths(text: str, sandbox_root: Path | None) -> set[str]:
+    found: set[str] = set()
+    if not text:
+        return found
+    cleaned = re.sub(r"[A-Za-z][A-Za-z0-9+.\-]*://[^\s)]+", " ", text)
+    for match in _PROMPT_FILE_RE.finditer(cleaned):
+        raw = match.group(0).strip("`'\"(),;<>")
+        if not raw or raw in SAFE_DEV_PATHS:
+            continue
+        norm, _escaped = _classify_path(raw, sandbox_root)
+        if norm:
+            found.add(norm)
+    return found
+
+
 def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
     usage = {
         "input": 0,
@@ -423,6 +603,7 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
     search_targets: list[str] = []
     error_signals: list[str] = []
     assistant_texts: list[str] = []
+    prompt_files: set[str] = set()
     assistant_turns = 0
 
     for raw_line in stdout.splitlines():
@@ -435,6 +616,12 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
             continue
 
         ev_type = ev.get("type")
+        if ev_type in ("prompt", "user_message"):
+            payload = ev.get("text")
+            if not isinstance(payload, str):
+                payload = _extract_text_blocks(ev.get("content"))
+            if payload:
+                prompt_files.update(_extract_prompt_file_paths(payload, sandbox_root))
         if ev_type == "message_end":
             msg = ev.get("message") or {}
             role = msg.get("role")
@@ -453,6 +640,10 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
                 err_msg = str(msg.get("errorMessage") or "")
                 if err_msg or stop_reason == "error":
                     error_signals.extend(detect_error_signals(f"{stop_reason} {err_msg}"))
+            elif role in ("user", "system"):
+                ptxt = _extract_text_blocks(msg.get("content"))
+                if ptxt:
+                    prompt_files.update(_extract_prompt_file_paths(ptxt, sandbox_root))
             elif role == "toolResult" and msg.get("isError"):
                 err_txt = _extract_text_blocks(msg.get("content"))
                 error_signals.extend(detect_error_signals(err_txt))
@@ -473,6 +664,7 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
                 raw_p = args.get("path") or args.get("file_path") or ""
                 norm, escaped = _classify_path(str(raw_p), sandbox_root)
                 if norm:
+                    entry["opened_path"] = norm
                     opened_files.add(norm)
                     if escaped:
                         out_of_sandbox_files.add(norm)
@@ -517,6 +709,12 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
 
     final_text = assistant_texts[-1] if assistant_texts else ""
     tool_calls = [tool_calls_by_id[cid] for cid in tool_call_order]
+    opened_files = {
+        entry["opened_path"]
+        for entry in tool_calls_by_id.values()
+        if entry.get("opened_path") and not entry.get("isError")
+    }
+    in_prompt_only = sorted(prompt_files - opened_files)
 
     return {
         "final_text": final_text,
@@ -524,6 +722,8 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
         "usage": usage,
         "tool_calls": tool_calls,
         "opened_files": sorted(opened_files),
+        "prompt_files": sorted(prompt_files),
+        "in_prompt_only": in_prompt_only,
         "out_of_sandbox_files": sorted(out_of_sandbox_files),
         "out_of_sandbox_count": len(out_of_sandbox_files),
         "search_targets": search_targets,
@@ -535,12 +735,32 @@ def audit_file_usage(
     all_doc_files: list[str],
     opened_files: list[str],
     injected_in_prompt: list[str] | None = None,
+    *,
+    prompt_files: list[str] | None = None,
+    prompt_text: str | None = None,
 ) -> dict:
-    all_set = {f.replace("\\", "/").lstrip("./") for f in all_doc_files if f}
-    opened_set = {f.replace("\\", "/").lstrip("./") for f in opened_files if f}
-    injected_set = {f.replace("\\", "/").lstrip("./") for f in (injected_in_prompt or []) if f}
+    def _norm_paths(values: list[str] | None) -> set[str]:
+        out: set[str] = set()
+        for f in values or []:
+            if not f:
+                continue
+            norm = str(f).replace("\\", "/")
+            if norm.startswith("./"):
+                norm = norm[2:]
+            out.add(norm)
+        return out
+
+    all_set = _norm_paths(all_doc_files)
+    opened_set = _norm_paths(opened_files)
+    injected_set = _norm_paths(injected_in_prompt)
+    mentioned_set = _norm_paths(prompt_files)
+    if prompt_text:
+        mentioned_set |= _extract_prompt_file_paths(prompt_text, None)
+    prompt_set = injected_set | mentioned_set
 
     opened_via_tools = sorted(opened_set & all_set) if all_set else sorted(opened_set)
+    in_prompt_only = sorted(prompt_set - opened_set)
+    doc_in_prompt_only = sorted((prompt_set & all_set) - opened_set)
     never_opened = sorted(all_set - opened_set)
     leak_warnings: list[str] = []
     for doc in sorted(injected_set):
@@ -555,9 +775,14 @@ def audit_file_usage(
 
     return {
         "total_docs": len(all_set),
+        "opened": opened_via_tools,
         "opened_via_tools": opened_via_tools,
         "never_opened": never_opened,
         "injected_in_prompt": sorted(injected_set),
+        "prompt_mentioned": sorted(mentioned_set),
+        "in_prompt_only": in_prompt_only,
+        "doc_in_prompt_only": doc_in_prompt_only,
+        "opened_and_in_prompt": sorted(opened_set & prompt_set),
         "leak_warnings": leak_warnings,
     }
 

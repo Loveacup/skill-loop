@@ -12,6 +12,67 @@ import decision_judge
 import harness
 
 
+def _median_value(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return round(ordered[mid], 4)
+    return round((ordered[mid - 1] + ordered[mid]) / 2.0, 4)
+
+
+def _merge_cell_summaries(cells: list[dict]) -> dict | None:
+    usable = [
+        c
+        for c in cells
+        if isinstance(c, dict)
+        and isinstance(c.get("itt_summary"), dict)
+        and isinstance(c.get("per_protocol_summary"), dict)
+    ]
+    if not usable:
+        return None
+    itt_scores: list[float] = []
+    pp_scores: list[float] = []
+    n_allocated = n_observed = n_dropped = n_non_adherent = n_completed = 0
+    for cell in usable:
+        itt = cell["itt_summary"]
+        pp = cell["per_protocol_summary"]
+        itt_scores.extend(float(x) for x in (itt.get("scores") or []))
+        pp_scores.extend(float(x) for x in (pp.get("scores") or []))
+        n_allocated += int(itt.get("n_allocated") or 0)
+        n_observed += int(itt.get("n_observed") or 0)
+        n_dropped += int(itt.get("n_dropped") or 0)
+        n_non_adherent += int(itt.get("n_non_adherent") or 0)
+        n_completed += int(pp.get("n_completed") or len(pp.get("scores") or []))
+    itt_summary = {
+        "n": len(itt_scores),
+        "scores": [round(x, 4) for x in itt_scores],
+        "mean_score": round(sum(itt_scores) / len(itt_scores), 4) if itt_scores else 0.0,
+        "median_score": _median_value(itt_scores),
+        "n_allocated": n_allocated,
+        "n_observed": n_observed,
+        "n_dropped": n_dropped,
+        "n_non_adherent": n_non_adherent,
+    }
+    per_protocol_summary = {
+        "n": len(pp_scores),
+        "scores": [round(x, 4) for x in pp_scores],
+        "mean_score": round(sum(pp_scores) / len(pp_scores), 4) if pp_scores else 0.0,
+        "median_score": _median_value(pp_scores),
+        "n_allocated": n_allocated,
+        "n_completed": n_completed,
+        "n_excluded": n_dropped + n_non_adherent,
+    }
+    return {
+        "itt_summary": itt_summary,
+        "per_protocol_summary": per_protocol_summary,
+        "n_allocated": n_allocated,
+        "n_dropped": n_dropped,
+        "n_non_adherent": n_non_adherent,
+    }
+
+
 def score_trial_dual(
     trial: dict,
     scenario: dict,
@@ -82,7 +143,31 @@ def run_ablation_cell(
     hard_probes_fn=None,
     replicates_runner=harness.run_replicates,
     scorer_fn=None,
+    order: str | None = None,
+    allowed_domain_terms=None,
 ) -> dict:
+    blinding_paths: list[str] = []
+    blinding_names: list[str] = []
+    if fixture_dir is not None:
+        fixture_root = Path(fixture_dir)
+        if fixture_root.is_dir():
+            for fp in sorted(fixture_root.rglob("*")):
+                if fp.is_file():
+                    blinding_paths.append(fp.relative_to(fixture_root).as_posix())
+                    blinding_names.append(fp.name)
+    terms = allowed_domain_terms
+    if terms is None:
+        terms = scenario.get("allowed_domain_terms", scenario.get("allowed_terms"))
+    blinding = autoresearch.check_eval_blinding(
+        workspace_paths=blinding_paths,
+        filenames=blinding_names,
+        prompt=f"{system_prompt}\n{scenario.get('prompt', '')}",
+        allowed_domain_terms=terms,
+    )
+    if not blinding["ok"]:
+        raise ValueError(
+            f"eval blinding violation in scenario {scenario.get('id')!r}: {blinding['reason']}"
+        )
     use_scorer = scorer_fn or (
         lambda tr: score_trial_dual(tr, scenario, model, hard_probes_fn=hard_probes_fn)
     )
@@ -113,10 +198,32 @@ def run_ablation_cell(
     agr_rate = round(c_agr / c_cmp, 4) if c_cmp else 0.0
     d_rates = [t["scored"]["decision_pass_rate"] for t in agg["trials"]]
     fails = autoresearch.extract_recurring_failures(agg["trials"], min_occurrences=1)
+    summaries = autoresearch.summarize_itt_and_per_protocol(agg["trials"])
+    nc_values: list[float] = []
+    probe_gain = False
+    for trial in agg["trials"]:
+        scored = trial.get("scored") or {}
+        for source in (trial, scored):
+            raw_nc = source.get("negative_control_score", source.get("negative_control"))
+            if isinstance(raw_nc, dict):
+                raw_nc = raw_nc.get("median_score", raw_nc.get("mean_score", raw_nc.get("score")))
+            nc_val = autoresearch._parse_finite(raw_nc)
+            if nc_val is not None:
+                nc_values.append(nc_val)
+                break
+        if scored.get("objective_probe_gain") is True or trial.get("objective_probe_gain") is True:
+            probe_gain = True
+    if not nc_values:
+        scenario_nc = scenario.get("negative_control_score")
+        if scenario_nc is not None:
+            nc_val = autoresearch._parse_finite(scenario_nc)
+            if nc_val is not None:
+                nc_values.append(nc_val)
 
     return {
         "scenario": scenario["id"],
         "cond": cond,
+        "order": order,
         "mode": scenario.get("mode", "qa"),
         "model": model,
         "sys_bytes": len(system_prompt.encode("utf-8")),
@@ -131,11 +238,21 @@ def run_ablation_cell(
         "out_of_sandbox_reads": int(agg.get("total_out_of_sandbox_reads") or 0),
         "out_of_sandbox_files": list(agg.get("out_of_sandbox_files") or []),
         "opened_counts": agg["opened_counts"],
+        "in_prompt_only_counts": agg.get("in_prompt_only_counts", {}),
         "always_never_opened": agg["always_never_opened"],
         "avg_input_tokens": agg["avg_input_tokens"],
         "avg_total_tokens": agg["avg_total_tokens"],
         "criterion_failures": dict(sorted(criterion_failures.items())),
         "failures": fails,
+        "eval_blinding": blinding,
+        "itt_summary": summaries["itt_summary"],
+        "per_protocol_summary": summaries["per_protocol_summary"],
+        "n_dropped": summaries["n_dropped"],
+        "n_non_adherent": summaries["n_non_adherent"],
+        "negative_control_score": (
+            round(statistics.median(nc_values), 4) if nc_values else None
+        ),
+        "objective_probe_gain": probe_gain,
         "mismatches": [
             {"rep": t["replicate"], "mm": t["scored"]["compare"]["mismatches"]}
             for t in agg["trials"]
@@ -153,7 +270,7 @@ def run_ablation_suite(
     max_workers: int = 3,
     hard_probes_fn=None,
 ) -> dict:
-    """Freeze protocol, run A/B/C cells, write results.tsv/tombstones/raw JSON, diagnose ceilings."""
+    """Freeze protocol, run paired A/B B/A + C cells, write results.tsv/tombstones/raw JSON."""
     run_dir.mkdir(parents=True, exist_ok=True)
     sha = autoresearch.freeze_protocol(protocol, run_dir / "protocol.json")
     tsv_path = run_dir / "results.tsv"
@@ -162,8 +279,11 @@ def run_ablation_suite(
 
     jobs = []
     for sc in scenarios:
+        allowed_terms = sc.get("allowed_domain_terms", protocol.get("allowed_domain_terms"))
         for cond, prompt_text in sc["conditions"].items():
-            jobs.append((sc, cond, prompt_text))
+            order_values = ("AB", "BA") if cond in ("A", "B") else (None,)
+            for order in order_values:
+                jobs.append((sc, cond, prompt_text, order, allowed_terms))
 
     results: list[dict] = []
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
@@ -179,39 +299,112 @@ def run_ablation_suite(
                 tools=sc.get("tools", "read,ls,find,grep"),
                 timeout=int(sc.get("timeout", 180)),
                 hard_probes_fn=hard_probes_fn,
+                order=order,
+                allowed_domain_terms=allowed_terms,
             )
-            for sc, cond, prompt_text in jobs
+            for sc, cond, prompt_text, order, allowed_terms in jobs
         ]
         for fut in as_completed(futs):
             results.append(fut.result())
 
-    results.sort(key=lambda r: (r["scenario"], r["cond"]))
-    by_key = {(r["scenario"], r["cond"]): r for r in results}
-    rule = protocol.get("ratchet_rule", {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0})
+    results.sort(key=lambda r: (r["scenario"], r["cond"], r.get("order") or ""))
+    by_key = {(r["scenario"], r["cond"], r.get("order")): r for r in results}
+    base_rule = protocol.get(
+        "ratchet_rule", {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0}
+    )
     verdicts: dict[str, dict] = {}
     for sc in scenarios:
         sid = sc["id"]
-        if (sid, "A") in by_key and (sid, "B") in by_key:
-            ra, rb = by_key[(sid, "A")], by_key[(sid, "B")]
-            ratchet = autoresearch.decide_ratchet(
-                {"median_score": ra["median_score"], "bytes": ra["sys_bytes"]},
-                {
-                    "median_score": rb["median_score"],
-                    "bytes": rb["sys_bytes"],
-                    "spread": rb["spread"],
-                    "mode": rb.get("mode"),
-                    "has_execution_probe": bool(hard_probes_fn is not None or rb.get("mode") == "sandbox"),
-                    "out_of_sandbox_reads": int(rb.get("out_of_sandbox_reads") or 0),
-                    "criterion_failures": rb["criterion_failures"],
-                },
-                rule,
-            )
-            disc = (
-                autoresearch.check_discriminative_power(ra, rb, by_key[(sid, "C")])
-                if (sid, "C") in by_key
+        a_ab = by_key.get((sid, "A", "AB"))
+        b_ab = by_key.get((sid, "B", "AB"))
+        a_ba = by_key.get((sid, "A", "BA"))
+        b_ba = by_key.get((sid, "B", "BA"))
+        if a_ab is not None and b_ab is not None:
+            forward = {"A": a_ab, "B": b_ab}
+            reverse = (
+                {"A": a_ba, "B": b_ba}
+                if (a_ba is not None and b_ba is not None)
                 else None
             )
-            verdicts[sid] = {"ratchet": ratchet, "discriminative_power": disc}
+            paired = autoresearch.evaluate_paired_ab_ba(forward, reverse)
+            base_cells = [a_ab] + ([a_ba] if a_ba is not None else [])
+            cand_cells = [b_ab] + ([b_ba] if b_ba is not None else [])
+
+            def _avg_field(cells: list[dict], key: str, default=None):
+                vals = []
+                for cell in cells:
+                    val = autoresearch._parse_finite(cell.get(key))
+                    if val is not None:
+                        vals.append(val)
+                if not vals:
+                    return default
+                return round(sum(vals) / len(vals), 4)
+
+            base_score = _avg_field(base_cells, "median_score")
+            cand_score = _avg_field(cand_cells, "median_score")
+            base_bytes = int(round(_avg_field(base_cells, "sys_bytes", 0) or 0))
+            cand_bytes = int(round(_avg_field(cand_cells, "sys_bytes", 0) or 0))
+            base_tokens = _avg_field(base_cells, "avg_total_tokens")
+            cand_tokens = _avg_field(cand_cells, "avg_total_tokens")
+            base_nc = _avg_field(base_cells, "negative_control_score")
+            cand_nc = _avg_field(cand_cells, "negative_control_score")
+
+            base_payload: dict = {"median_score": base_score, "bytes": base_bytes}
+            if base_tokens is not None:
+                base_payload["avg_total_tokens"] = base_tokens
+            if base_nc is not None:
+                base_payload["negative_control_score"] = base_nc
+            base_summaries = _merge_cell_summaries(base_cells)
+            if base_summaries is not None:
+                base_payload["itt_summary"] = base_summaries["itt_summary"]
+                base_payload["per_protocol_summary"] = base_summaries["per_protocol_summary"]
+
+            merged_failures: dict[str, int] = {}
+            for cell in cand_cells:
+                for cid, cnt in (cell.get("criterion_failures") or {}).items():
+                    merged_failures[cid] = max(merged_failures.get(cid, 0), int(cnt))
+            cand_payload: dict = {
+                "median_score": cand_score,
+                "bytes": cand_bytes,
+                "spread": max(float(cell.get("spread") or 0.0) for cell in cand_cells),
+                "mode": b_ab.get("mode"),
+                "has_execution_probe": bool(
+                    hard_probes_fn is not None or b_ab.get("mode") == "sandbox"
+                ),
+                "out_of_sandbox_reads": sum(
+                    int(cell.get("out_of_sandbox_reads") or 0) for cell in cand_cells
+                ),
+                "criterion_failures": merged_failures,
+                "paired_validation": paired,
+                "objective_probe_gain": any(
+                    bool(cell.get("objective_probe_gain")) for cell in cand_cells
+                ),
+            }
+            if cand_tokens is not None:
+                cand_payload["avg_total_tokens"] = cand_tokens
+            if cand_nc is not None:
+                cand_payload["negative_control_score"] = cand_nc
+            cand_summaries = _merge_cell_summaries(cand_cells)
+            if cand_summaries is not None:
+                cand_payload["itt_summary"] = cand_summaries["itt_summary"]
+                cand_payload["per_protocol_summary"] = cand_summaries["per_protocol_summary"]
+
+            rule = dict(base_rule)
+            rule["require_paired_ab_ba"] = True
+            ratchet = autoresearch.decide_ratchet(base_payload, cand_payload, rule)
+            rc = by_key.get((sid, "C", None))
+            disc = (
+                autoresearch.check_discriminative_power(
+                    {"median_score": base_score}, {"median_score": cand_score}, rc
+                )
+                if rc is not None
+                else None
+            )
+            verdicts[sid] = {
+                "ratchet": ratchet,
+                "discriminative_power": disc,
+                "paired_validation": paired,
+            }
             if ratchet["verdict"] == "DISCARD":
                 autoresearch.record_tombstone(
                     run_dir / "tombstones.jsonl",
@@ -219,22 +412,30 @@ def run_ablation_suite(
                         "iter": f"{sid}_B",
                         "candidate_id": f"{sid}_B",
                         "tombstone_tag": ratchet["tombstone_tag"],
-                        "hypothesis": f"candidate {sid}_B ({rb['sys_bytes']}B)",
+                        "hypothesis": f"candidate {sid}_B ({cand_bytes}B)",
                         "observed_failure": ratchet["reason"],
-                        "convert_to_code_hint": ", ".join(rb["criterion_failures"].keys()),
+                        "convert_to_code_hint": ", ".join(merged_failures.keys()),
                     },
                 )
-        for cond in sorted(sc["conditions"].keys()):
-            row = by_key[(sid, cond)]
-            v = verdicts[sid]["ratchet"]["verdict"] if (cond == "B" and sid in verdicts) else cond
-            t_tag = verdicts[sid]["ratchet"]["tombstone_tag"] if (cond == "B" and sid in verdicts) else ""
+
+        for row in results:
+            if row["scenario"] != sid:
+                continue
+            cond = row["cond"]
+            order = row.get("order")
+            suffix = f"_{order}" if order else ""
+            v = cond
+            t_tag = ""
+            if cond == "B" and sid in verdicts:
+                v = verdicts[sid]["ratchet"]["verdict"]
+                t_tag = verdicts[sid]["ratchet"]["tombstone_tag"]
             autoresearch.append_results_tsv(
                 tsv_path,
                 {
-                    "iter": f"{sid}_{cond}",
-                    "candidate_id": f"{sid}_{cond}",
+                    "iter": f"{sid}_{cond}{suffix}",
+                    "candidate_id": f"{sid}_{cond}{suffix}",
                     "parent_id": f"{sid}_A" if cond != "A" else "base",
-                    "mutation_summary": f"{sid} cond={cond}",
+                    "mutation_summary": f"{sid} cond={cond} order={order or '-'}",
                     "bytes": row["sys_bytes"],
                     "median_score": row["median_score"],
                     "spread": row["spread"],

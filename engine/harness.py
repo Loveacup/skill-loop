@@ -207,6 +207,8 @@ def run_pi_trial(
             all_doc_files=all_doc_files,
             opened_files=parsed["opened_files"],
             injected_in_prompt=injected_in_prompt,
+            prompt_files=parsed.get("prompt_files"),
+            prompt_text=f"{system_prompt}\n{user_prompt}",
         )
 
     return {
@@ -218,6 +220,8 @@ def run_pi_trial(
         "usage": parsed["usage"],
         "tool_calls": parsed["tool_calls"],
         "opened_files": parsed["opened_files"],
+        "prompt_files": parsed.get("prompt_files", []),
+        "in_prompt_only": parsed.get("in_prompt_only", []),
         "out_of_sandbox_files": parsed["out_of_sandbox_files"],
         "out_of_sandbox_count": parsed["out_of_sandbox_count"],
         "search_targets": parsed["search_targets"],
@@ -281,12 +285,15 @@ def run_replicates(
     total_toks = [t["usage"]["totalTokens"] for t in trials]
 
     opened_counts: dict[str, int] = {}
+    in_prompt_only_counts: dict[str, int] = {}
     all_docs: set[str] = set()
     for t in trials:
         fa = t.get("file_audit") or {}
-        for f in fa.get("opened_via_tools", []):
+        for f in fa.get("opened", fa.get("opened_via_tools", [])):
             opened_counts[f] = opened_counts.get(f, 0) + 1
             all_docs.add(f)
+        for f in fa.get("in_prompt_only", []):
+            in_prompt_only_counts[f] = in_prompt_only_counts.get(f, 0) + 1
         for f in fa.get("never_opened", []):
             all_docs.add(f)
     always_never_opened = sorted(d for d in all_docs if opened_counts.get(d, 0) == 0)
@@ -302,6 +309,7 @@ def run_replicates(
         "avg_input_tokens": round(statistics.mean(input_toks), 1) if input_toks else 0.0,
         "avg_total_tokens": round(statistics.mean(total_toks), 1) if total_toks else 0.0,
         "opened_counts": dict(sorted(opened_counts.items())),
+        "in_prompt_only_counts": dict(sorted(in_prompt_only_counts.items())),
         "always_never_opened": always_never_opened,
         "avg_opened_files": round(
             statistics.mean(len(t["opened_files"]) for t in trials), 2

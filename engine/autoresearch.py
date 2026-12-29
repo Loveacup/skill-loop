@@ -8,7 +8,13 @@ import json
 import math
 from pathlib import Path
 
+from transcript_audit import check_eval_blinding
+
 VALID_EXEC_MODES = frozenset({"sandbox", "exec", "repo", "tool"})
+SIGNIFICANT_BLOAT_RATIO = 1.25
+VERBOSITY_BIAS_RATIO = SIGNIFICANT_BLOAT_RATIO
+NEGATIVE_CONTROL_EPSILON = 1e-9
+ORDER_FLIP_EPSILON = 1e-9
 
 TSV_COLUMNS = [
     "iter",
@@ -66,7 +72,7 @@ def _parse_finite(value: object) -> float | None:
         return None
     try:
         num = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return num if math.isfinite(num) else None
 
@@ -109,7 +115,164 @@ def _ratchet_limit_override(candidate: dict, rule: dict) -> dict | None:
     return None
 
 
-def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
+def _negative_control_value(container: dict) -> float | None:
+    if not isinstance(container, dict):
+        return None
+    for key in ("negative_control_score", "negative_control"):
+        if key not in container:
+            continue
+        raw = container.get(key)
+        if isinstance(raw, dict):
+            for sub in ("mean_score", "median_score", "score", "pass_rate"):
+                val = _parse_finite(raw.get(sub))
+                if val is not None:
+                    return val
+        else:
+            val = _parse_finite(raw)
+            if val is not None:
+                return val
+    return None
+
+
+def _negative_control_gate(baseline: dict, candidate: dict) -> dict | None:
+    if candidate.get("negative_control_regression") is True or candidate.get("negative_control_failed") is True:
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "KEEP_BASE",
+            "reason": "negative_control regression flagged by candidate (KEEP_BASE)",
+        }
+    fails = candidate.get("negative_control_failures")
+    if isinstance(fails, (int, float)) and not isinstance(fails, bool) and fails > 0:
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "KEEP_BASE",
+            "reason": f"negative_control failures={int(fails)} > 0 (KEEP_BASE)",
+        }
+    cand_nc = _negative_control_value(candidate)
+    base_nc = _negative_control_value(baseline)
+    if cand_nc is None:
+        return None
+    if base_nc is None:
+        base_nc = 1.0
+    if cand_nc < base_nc - NEGATIVE_CONTROL_EPSILON:
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "KEEP_BASE",
+            "reason": (
+                f"negative_control regression: candidate {cand_nc:.4f} < baseline {base_nc:.4f}"
+            ),
+        }
+    return None
+
+
+def _has_objective_probe_gain(baseline: dict, candidate: dict, rule: dict) -> bool:
+    for holder in (candidate, rule):
+        if isinstance(holder, dict) and holder.get("objective_probe_gain") is True:
+            return True
+    if candidate.get("probe_gain") is True:
+        return True
+    raw_gain = _parse_finite(candidate.get("probe_gain"))
+    if raw_gain is not None and raw_gain > 0:
+        return True
+    for key in ("objective_probe_score", "probe_score"):
+        if key in candidate and key in baseline:
+            c_val = _parse_finite(candidate.get(key))
+            b_val = _parse_finite(baseline.get(key))
+            if c_val is not None and b_val is not None and c_val > b_val + NEGATIVE_CONTROL_EPSILON:
+                return True
+    return False
+
+
+def _bloat_metric(baseline: dict, candidate: dict) -> tuple[str, float, float, float] | None:
+    candidates: list[tuple[str, float, float, float]] = []
+    b_bytes = _parse_finite(baseline.get("bytes"))
+    c_bytes = _parse_finite(candidate.get("bytes"))
+    if b_bytes is not None and c_bytes is not None and b_bytes > 0 and c_bytes > 0:
+        candidates.append(("bytes", c_bytes / b_bytes, b_bytes, c_bytes))
+    for key in ("tokens", "avg_total_tokens", "avg_input_tokens", "total_tokens"):
+        if key in baseline and key in candidate:
+            b_val = _parse_finite(baseline.get(key))
+            c_val = _parse_finite(candidate.get(key))
+            if b_val is not None and c_val is not None and b_val > 0 and c_val > 0:
+                candidates.append((key, c_val / b_val, b_val, c_val))
+                break
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[1])
+
+
+def _bloat_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
+    metric = _bloat_metric(baseline, candidate)
+    if metric is None:
+        return None
+    key, ratio, b_val, c_val = metric
+    if ratio + 1e-12 < SIGNIFICANT_BLOAT_RATIO:
+        return None
+    probe_gain = _has_objective_probe_gain(baseline, candidate, rule)
+    verbosity_bias = not probe_gain
+    prefix = "verbosity_bias" if verbosity_bias else "significant_bloat"
+    suffix = "with no objective probe gain" if verbosity_bias else "despite objective probe gain"
+    return {
+        "verdict": "DISCARD",
+        "tombstone_tag": "KEEP_BASE",
+        "reason": (
+            f"{prefix}: {key} ratio {ratio:.3f} >= {SIGNIFICANT_BLOAT_RATIO:.2f} "
+            f"(candidate {c_val:.0f} vs baseline {b_val:.0f}) {suffix}; KEEP_BASE"
+        ),
+        "verbosity_bias": verbosity_bias,
+        "significant_bloat": True,
+        "bloat_metric": key,
+        "bloat_ratio": round(ratio, 4),
+    }
+
+
+def _paired_validation_gate(candidate: dict, rule: dict) -> dict | None:
+    paired = candidate.get("paired_validation")
+    if not isinstance(paired, dict):
+        paired = candidate.get("paired_ab_ba")
+    if isinstance(paired, dict):
+        status = str(paired.get("status") or "")
+        promote = paired.get("promote") is True
+        if paired.get("verbosity_bias") is True:
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "KEEP_BASE",
+                "reason": "verbosity_bias: paired winner significantly longer without objective probe gain (KEEP_BASE)",
+                "verbosity_bias": True,
+            }
+        if promote and status == "CONFIRMED_B":
+            return None
+        if paired.get("missing_order") is True or status in ("MISSING_ORDER", "INVALID"):
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "NO_ENTRY",
+                "reason": f"paired A/B B/A validation missing/invalid ({status or 'missing'}): cannot promote",
+            }
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "KEEP_BASE",
+            "reason": f"paired A/B B/A validation did not confirm candidate: {status or 'not_confirmed'}",
+        }
+    if rule.get("require_paired_ab_ba") is True:
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "NO_ENTRY",
+            "reason": "missing paired A/B B/A normalized validation; cannot promote",
+        }
+    return None
+
+
+def _common_keep_base_gates(baseline: dict, candidate: dict, rule: dict) -> dict | None:
+    paired = _paired_validation_gate(candidate, rule)
+    if paired is not None:
+        return paired
+    neg = _negative_control_gate(baseline, candidate)
+    if neg is not None:
+        return neg
+    return _bloat_gate(baseline, candidate, rule)
+
+
+def _decide_ratchet_core(baseline: dict, candidate: dict, rule: dict) -> dict:
     # Fail-closed validation for optional loss and contrary-case gates.
     if "max_losses" in rule:
         max_losses = rule.get("max_losses")
@@ -223,6 +386,9 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
         override = _ratchet_limit_override(candidate, rule)
         if override is not None:
             return override
+        gate = _common_keep_base_gates(baseline, candidate, rule)
+        if gate is not None:
+            return gate
         if c_score >= b_score - max_drop and c_bytes < b_bytes:
             return {
                 "verdict": "KEEP",
@@ -260,6 +426,9 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
         override = _ratchet_limit_override(candidate, rule)
         if override is not None:
             return override
+        gate = _common_keep_base_gates(baseline, candidate, rule)
+        if gate is not None:
+            return gate
         if c_score >= b_score + min_gain:
             return {
                 "verdict": "KEEP",
@@ -280,6 +449,419 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
 
     raise ValueError(f"unsupported ratchet mode: {mode}")
 
+
+def _trial_score(trial: dict) -> float | None:
+    if not isinstance(trial, dict):
+        return None
+    raw = trial.get("score")
+    if raw is None:
+        scored = trial.get("scored")
+        if isinstance(scored, dict):
+            raw = scored.get("score")
+    return _parse_finite(raw)
+
+
+def _trial_dropped(trial: dict, score: float | None) -> bool:
+    if not isinstance(trial, dict):
+        return True
+    if trial.get("dropped") is True or trial.get("dropout") is True:
+        return True
+    if trial.get("completed") is False:
+        return True
+    status = str(trial.get("status") or "").strip().lower()
+    if status in {"dropped", "dropout", "timeout", "error", "failed", "missing", "incomplete"}:
+        return True
+    return score is None
+
+
+def _trial_non_adherent(trial: dict) -> bool:
+    if not isinstance(trial, dict):
+        return False
+    if trial.get("non_adherent") is True or trial.get("nonadherent") is True:
+        return True
+    if trial.get("adherent") is False:
+        return True
+    if trial.get("protocol_violation") is True or trial.get("non_adherence") is True:
+        return True
+    return False
+
+
+def _median_scores(values: list[float]) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    if len(ordered) % 2:
+        return round(ordered[mid], 4)
+    return round((ordered[mid - 1] + ordered[mid]) / 2.0, 4)
+
+
+def _summary_block(scores: list[float], **extra: int) -> dict:
+    n = len(scores)
+    mean = round(sum(scores) / n, 4) if n else 0.0
+    block = {
+        "n": n,
+        "scores": [round(x, 4) for x in scores],
+        "mean_score": mean,
+        "median_score": _median_scores(scores),
+    }
+    block.update(extra)
+    return block
+
+
+def summarize_itt_and_per_protocol(trials) -> dict:
+    """Summarize ITT first (full allocated replicates, worst-case 0 for missing) then per-protocol."""
+    if isinstance(trials, (list, tuple)):
+        allocated = list(trials)
+    else:
+        allocated = []
+    allocated_n = len(allocated)
+    observed_n = 0
+    dropped_n = 0
+    non_adherent_n = 0
+    itt_scores: list[float] = []
+    pp_scores: list[float] = []
+    for trial in allocated:
+        score = _trial_score(trial)
+        if score is not None:
+            observed_n += 1
+        dropped = _trial_dropped(trial, score)
+        non_adherent = _trial_non_adherent(trial)
+        if dropped:
+            dropped_n += 1
+        if non_adherent:
+            non_adherent_n += 1
+        # ITT keeps every allocated replicate; missing/dropped outcomes are conservatively 0.
+        itt_scores.append(float(score) if score is not None else 0.0)
+        if not dropped and not non_adherent and score is not None:
+            pp_scores.append(float(score))
+    itt_summary = _summary_block(
+        itt_scores,
+        n_allocated=allocated_n,
+        n_observed=observed_n,
+        n_dropped=dropped_n,
+        n_non_adherent=non_adherent_n,
+    )
+    per_protocol_summary = _summary_block(
+        pp_scores,
+        n_allocated=allocated_n,
+        n_completed=len(pp_scores),
+        n_excluded=dropped_n + non_adherent_n,
+    )
+    return {
+        "itt_summary": itt_summary,
+        "per_protocol_summary": per_protocol_summary,
+        "n_allocated": allocated_n,
+        "n_dropped": dropped_n,
+        "n_non_adherent": non_adherent_n,
+    }
+
+
+def _extract_cell_summaries(container: dict) -> dict | None:
+    if not isinstance(container, dict):
+        return None
+    raw_trials = container.get("trials")
+    if raw_trials is None:
+        raw_trials = container.get("allocated_trials")
+    if isinstance(raw_trials, (list, tuple)):
+        return summarize_itt_and_per_protocol(raw_trials)
+    itt = container.get("itt_summary")
+    pp = container.get("per_protocol_summary")
+    if isinstance(itt, dict) and isinstance(pp, dict):
+        return {
+            "itt_summary": itt,
+            "per_protocol_summary": pp,
+            "n_allocated": int(itt.get("n_allocated") or container.get("n_allocated") or 0),
+            "n_dropped": int(itt.get("n_dropped") or container.get("n_dropped") or 0),
+            "n_non_adherent": int(itt.get("n_non_adherent") or container.get("n_non_adherent") or 0),
+        }
+    return None
+
+
+def _summary_score(summary: dict) -> float | None:
+    if not isinstance(summary, dict):
+        return None
+    for key in ("mean_score", "median_score", "score", "rate"):
+        val = _parse_finite(summary.get(key))
+        if val is not None:
+            return val
+    return None
+
+
+def _attrition_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
+    cand_sums = _extract_cell_summaries(candidate)
+    if cand_sums is None:
+        return None
+    c_itt = cand_sums["itt_summary"]
+    c_pp = cand_sums["per_protocol_summary"]
+    c_n_alloc = int(c_itt.get("n_allocated") or cand_sums.get("n_allocated") or 0)
+    c_n_completed = int(c_pp.get("n_completed") or c_pp.get("n") or len(c_pp.get("scores") or []))
+    c_dropped = max(int(cand_sums.get("n_dropped") or 0), max(0, c_n_alloc - c_n_completed))
+    c_non_adherent = int(cand_sums.get("n_non_adherent") or 0)
+    if c_dropped <= 0 and c_non_adherent <= 0:
+        return None
+
+    base_sums = _extract_cell_summaries(baseline)
+    base_itt_score = _summary_score(base_sums["itt_summary"]) if base_sums else _parse_finite(baseline.get("median_score"))
+    base_pp_score = _summary_score(base_sums["per_protocol_summary"]) if base_sums else _parse_finite(baseline.get("median_score"))
+    cand_itt_score = _summary_score(c_itt)
+    cand_pp_score = _summary_score(c_pp)
+    if None in (base_itt_score, base_pp_score, cand_itt_score, cand_pp_score):
+        return {
+            "itt_summary": c_itt,
+            "per_protocol_summary": c_pp,
+            "n_dropped": c_dropped,
+            "n_non_adherent": c_non_adherent,
+            "fail_closed": True,
+            "reason": "invalid/missing ITT or per-protocol summary scores; fail closed",
+        }
+
+    base_itt = dict(baseline, median_score=base_itt_score)
+    base_pp = dict(baseline, median_score=base_pp_score)
+    cand_itt = dict(candidate, median_score=cand_itt_score)
+    cand_pp = dict(candidate, median_score=cand_pp_score)
+    itt_verdict = _decide_ratchet_core(base_itt, cand_itt, rule)
+    pp_verdict = _decide_ratchet_core(base_pp, cand_pp, rule)
+    itt_promotes = itt_verdict.get("verdict") == "KEEP"
+    pp_promotes = pp_verdict.get("verdict") == "KEEP"
+    fail_closed = itt_promotes != pp_promotes
+    reason = ""
+    if fail_closed:
+        reason = (
+            "dropout/non-adherence can flip promotion: "
+            f"itt_summary mean={cand_itt_score} (n_allocated={c_itt.get('n_allocated', c_n_alloc)}, "
+            f"n_dropped={c_dropped}, n_non_adherent={c_non_adherent}) -> {itt_verdict.get('verdict')}; "
+            f"per_protocol_summary mean={cand_pp_score} (n_completed={c_n_completed}) -> {pp_verdict.get('verdict')}; "
+            "fail closed"
+        )
+    return {
+        "itt_summary": c_itt,
+        "per_protocol_summary": c_pp,
+        "itt_verdict": itt_verdict,
+        "per_protocol_verdict": pp_verdict,
+        "n_dropped": c_dropped,
+        "n_non_adherent": c_non_adherent,
+        "fail_closed": fail_closed,
+        "reason": reason,
+    }
+
+
+def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
+    attrition = _attrition_gate(baseline, candidate, rule)
+    if attrition is not None and attrition.get("fail_closed"):
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "NO_ENTRY",
+            "reason": attrition["reason"],
+            "itt_summary": attrition["itt_summary"],
+            "per_protocol_summary": attrition["per_protocol_summary"],
+            "attrition": attrition,
+        }
+    result = _decide_ratchet_core(baseline, candidate, rule)
+    if attrition is not None:
+        result = dict(result)
+        result["itt_summary"] = attrition["itt_summary"]
+        result["per_protocol_summary"] = attrition["per_protocol_summary"]
+        result["attrition"] = attrition
+    return result
+
+
+def _paired_arm_score(arm: object) -> float | None:
+    if isinstance(arm, dict):
+        for key in ("median_score", "mean_score", "score", "pass_rate"):
+            if key in arm:
+                val = _parse_finite(arm.get(key))
+                if val is not None:
+                    return val
+        return None
+    return _parse_finite(arm)
+
+
+def _arm_metric(arm: object, keys: tuple[str, ...]) -> float | None:
+    if not isinstance(arm, dict):
+        return None
+    for key in keys:
+        if key in arm:
+            val = _parse_finite(arm.get(key))
+            if val is not None:
+                return val
+    return None
+
+
+def _arm_probe_gain(winner_arm: object, loser_arm: object) -> bool:
+    for arm in (winner_arm, loser_arm):
+        if isinstance(arm, dict):
+            if arm.get("objective_probe_gain") is True or arm.get("probe_gain") is True:
+                return True
+    if isinstance(winner_arm, dict):
+        raw_gain = _parse_finite(winner_arm.get("probe_gain"))
+        if raw_gain is not None and raw_gain > 0:
+            return True
+        for key in ("objective_probe_score", "probe_score"):
+            w_val = _parse_finite(winner_arm.get(key))
+            l_val = _parse_finite(loser_arm.get(key)) if isinstance(loser_arm, dict) else None
+            if w_val is not None and l_val is not None and w_val > l_val + NEGATIVE_CONTROL_EPSILON:
+                return True
+    return False
+
+
+def evaluate_paired_ab_ba(
+    forward: object = None,
+    reverse: object = None,
+    *,
+    allowed_domain_terms: object = None,
+) -> dict:
+    """Mandatory paired A/B then B/A normalized order validation.
+
+    Normalization: average the paired B-A advantage across both orders so order-specific
+    baseline shifts cancel. Opposite signs beyond ORDER_FLIP_EPSILON -> tie; a missing
+    order/invalid score -> cannot promote (NO_ENTRY). Verbosity bias threshold is
+    SIGNIFICANT_BLOAT_RATIO: winner at least 25% longer in bytes or tokens with no
+    objective probe gain is explicitly flagged and cannot promote.
+    """
+    del allowed_domain_terms
+    if reverse is None and isinstance(forward, dict):
+        lowered = {str(k).lower(): v for k, v in forward.items()}
+        if "ab" in lowered or "ba" in lowered or "forward" in lowered or "reverse" in lowered:
+            reverse = lowered.get("ba", lowered.get("reverse"))
+            forward = lowered.get("ab", lowered.get("forward"))
+    thresholds = {
+        "bloat_ratio": SIGNIFICANT_BLOAT_RATIO,
+        "order_epsilon": ORDER_FLIP_EPSILON,
+    }
+    base_result = {
+        "status": "INVALID",
+        "winner": None,
+        "promote": False,
+        "order_flip": False,
+        "missing_order": False,
+        "verbosity_bias": False,
+        "significant_bloat": False,
+        "forward_delta": None,
+        "reverse_delta": None,
+        "normalized_delta": None,
+        "normalized_relative_delta": None,
+        "thresholds": thresholds,
+        "reason": "",
+    }
+    if not isinstance(forward, dict) or not isinstance(reverse, dict):
+        base_result["missing_order"] = reverse is None
+        base_result["status"] = "MISSING_ORDER" if reverse is None else "INVALID"
+        base_result["reason"] = (
+            "missing B/A reverse order; cannot promote"
+            if reverse is None
+            else "forward/reverse order payloads must be dicts with A and B"
+        )
+        return base_result
+
+    a_ab = _paired_arm_score(forward.get("A"))
+    b_ab = _paired_arm_score(forward.get("B"))
+    a_ba = _paired_arm_score(reverse.get("A"))
+    b_ba = _paired_arm_score(reverse.get("B"))
+    if a_ab is None or b_ab is None or a_ba is None or b_ba is None:
+        base_result["status"] = "MISSING_ORDER"
+        base_result["missing_order"] = True
+        base_result["reason"] = "missing A/B arm in one order; cannot promote"
+        return base_result
+
+    forward_delta = b_ab - a_ab
+    reverse_delta = b_ba - a_ba
+    normalized_delta = (forward_delta + reverse_delta) / 2.0
+    scale = (abs(a_ab) + abs(b_ab) + abs(a_ba) + abs(b_ba)) / 4.0
+    normalized_relative = normalized_delta / max(scale, 1e-9)
+    result = dict(base_result)
+    result.update(
+        {
+            "forward_delta": round(forward_delta, 6),
+            "reverse_delta": round(reverse_delta, 6),
+            "normalized_delta": round(normalized_delta, 6),
+            "normalized_relative_delta": round(normalized_relative, 6),
+        }
+    )
+    opposite = (
+        (forward_delta > ORDER_FLIP_EPSILON and reverse_delta < -ORDER_FLIP_EPSILON)
+        or (forward_delta < -ORDER_FLIP_EPSILON and reverse_delta > ORDER_FLIP_EPSILON)
+    )
+    if opposite:
+        result.update(
+            {
+                "status": "TIE_ORDER_FLIP",
+                "winner": "tie",
+                "order_flip": True,
+                "reason": (
+                    f"order flip: A/B delta {forward_delta:.4f} vs B/A delta {reverse_delta:.4f} -> tie"
+                ),
+            }
+        )
+        return result
+    if normalized_delta > ORDER_FLIP_EPSILON:
+        winner = "B"
+        status = "CONFIRMED_B"
+        promote = True
+    elif normalized_delta < -ORDER_FLIP_EPSILON:
+        winner = "A"
+        status = "CONFIRMED_A"
+        promote = False
+    else:
+        result.update(
+            {
+                "status": "TIE_EQUAL",
+                "winner": "tie",
+                "reason": f"normalized paired delta {normalized_delta:.6f} is within tie epsilon",
+            }
+        )
+        return result
+
+    # Winner length/probe bias check across both order payloads.
+    winner_key, loser_key = ("B", "A") if winner == "B" else ("A", "B")
+    bytes_ratios: list[float] = []
+    token_ratios: list[float] = []
+    probe_gain = False
+    for order_payload in (forward, reverse):
+        w_arm = order_payload.get(winner_key)
+        l_arm = order_payload.get(loser_key)
+        w_bytes = _arm_metric(w_arm, ("sys_bytes", "bytes"))
+        l_bytes = _arm_metric(l_arm, ("sys_bytes", "bytes"))
+        if w_bytes is not None and l_bytes is not None and w_bytes > 0 and l_bytes > 0:
+            bytes_ratios.append(w_bytes / l_bytes)
+        w_tokens = _arm_metric(w_arm, ("avg_total_tokens", "tokens", "avg_input_tokens", "total_tokens"))
+        l_tokens = _arm_metric(l_arm, ("avg_total_tokens", "tokens", "avg_input_tokens", "total_tokens"))
+        if w_tokens is not None and l_tokens is not None and w_tokens > 0 and l_tokens > 0:
+            token_ratios.append(w_tokens / l_tokens)
+        if _arm_probe_gain(w_arm, l_arm):
+            probe_gain = True
+    max_bytes_ratio = max(bytes_ratios) if bytes_ratios else 1.0
+    max_token_ratio = max(token_ratios) if token_ratios else 1.0
+    significant_bloat = (
+        max_bytes_ratio + 1e-12 >= SIGNIFICANT_BLOAT_RATIO
+        or max_token_ratio + 1e-12 >= SIGNIFICANT_BLOAT_RATIO
+    )
+    verbosity_bias = significant_bloat and not probe_gain
+    result.update(
+        {
+            "winner": winner,
+            "status": status,
+            "promote": promote and not verbosity_bias,
+            "significant_bloat": significant_bloat,
+            "verbosity_bias": verbosity_bias,
+            "bytes_ratio": round(max_bytes_ratio, 4),
+            "tokens_ratio": round(max_token_ratio, 4),
+            "reason": (
+                f"paired A/B B/A normalized delta {normalized_delta:.4f} confirms {winner}"
+            ),
+        }
+    )
+    if verbosity_bias:
+        result["status"] = "VERBOSITY_BIAS" if winner == "B" else status
+        result["reason"] = (
+            f"verbosity_bias: winner {winner} ratio bytes={max_bytes_ratio:.3f} "
+            f"tokens={max_token_ratio:.3f} >= {SIGNIFICANT_BLOAT_RATIO:.2f} with no objective probe gain"
+        )
+    return result
+
+
+normalize_paired_ab_ba = evaluate_paired_ab_ba
+validate_paired_ab_ba = evaluate_paired_ab_ba
 
 
 def _shadow_result(
