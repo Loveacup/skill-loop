@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import time
 
+import autoresearch
 from decision_judge import AuthorizedModelError, load_local_config
 from transcript_audit import audit_file_usage, detect_error_signals, parse_pi_transcript
 
@@ -253,19 +254,66 @@ def run_replicates(
             f"model '{model}' is not in authorized allowlist: {sorted(allow)}"
         )
 
+    def _timeout_placeholder(idx: int, exc: subprocess.TimeoutExpired, elapsed_s: float) -> dict:
+        raw_output = getattr(exc, "output", None) or getattr(exc, "stderr", None) or ""
+        if isinstance(raw_output, bytes):
+            raw_output = raw_output.decode("utf-8", errors="replace")
+        combined = f"{raw_output} {exc}"
+        signals = detect_error_signals(combined)
+        if signals:
+            raise AuthorizedModelError(
+                f"fail-closed error signal during timeout from {model}: {signals}"
+            )
+        return {
+            "replicate": idx,
+            "model": model,
+            "mode": mode,
+            "elapsed_s": round(elapsed_s, 2),
+            "final_text": "",
+            "assistant_turns": 0,
+            "usage": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "reasoning": 0,
+                "totalTokens": 0,
+            },
+            "tool_calls": [],
+            "opened_files": [],
+            "prompt_files": [],
+            "in_prompt_only": [],
+            "out_of_sandbox_files": [],
+            "out_of_sandbox_count": 0,
+            "search_targets": [],
+            "file_audit": {},
+            "stderr_bytes": 0,
+            "dropped": True,
+            "dropout": True,
+            "status": "timeout",
+            "timeout": True,
+            "error": "TimeoutExpired",
+        }
+
     def _one(idx: int) -> dict:
-        trial = run_pi_trial(
-            model=model,
-            system_prompt=system_prompt,
-            user_prompt=user_prompt,
-            mode=mode,
-            fixture_dir=fixture_dir,
-            injected_in_prompt=injected_in_prompt,
-            tools=tools,
-            timeout=timeout,
-            allowed_models=allow,
-            doc_suffixes=doc_suffixes,
-        )
+        t0 = time.monotonic()
+        try:
+            trial = run_pi_trial(
+                model=model,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                mode=mode,
+                fixture_dir=fixture_dir,
+                injected_in_prompt=injected_in_prompt,
+                tools=tools,
+                timeout=timeout,
+                allowed_models=allow,
+                doc_suffixes=doc_suffixes,
+            )
+        except subprocess.TimeoutExpired as exc:
+            # Ordinary timeout keeps the allocated slot as a dropped replicate;
+            # auth/403/429/quota signals still fail closed immediately.
+            return _timeout_placeholder(idx, exc, time.monotonic() - t0)
         trial["replicate"] = idx
         if scorer is not None:
             scored = scorer(trial)
@@ -274,11 +322,25 @@ def run_replicates(
         return trial
 
     trials: list[dict] = []
-    with ThreadPoolExecutor(max_workers=min(max_workers, max(1, n))) as ex:
-        futs = [ex.submit(_one, i) for i in range(1, n + 1)]
-        for fut in as_completed(futs):
-            trials.append(fut.result())
+    workers = min(max_workers, max(1, n))
+    if workers <= 1:
+        # Sequential path keeps AB-then-BA observability deterministic and
+        # stops immediately on auth/403/429/quota failures.
+        for i in range(1, n + 1):
+            trials.append(_one(i))
+    else:
+        futs = []
+        try:
+            with ThreadPoolExecutor(max_workers=workers) as ex:
+                futs = [ex.submit(_one, i) for i in range(1, n + 1)]
+                for fut in as_completed(futs):
+                    trials.append(fut.result())
+        except BaseException:
+            for fut in futs:
+                fut.cancel()
+            raise
     trials.sort(key=lambda t: t["replicate"])
+    summaries = autoresearch.summarize_itt_and_per_protocol(trials)
 
     scores = [t["score"] for t in trials if "score" in t]
     input_toks = [t["usage"]["input"] for t in trials]
@@ -306,6 +368,8 @@ def run_replicates(
         "min_score": round(min(scores), 4) if scores else None,
         "max_score": round(max(scores), 4) if scores else None,
         "spread": round(max(scores) - min(scores), 4) if scores else None,
+        "itt_summary": summaries["itt_summary"],
+        "per_protocol_summary": summaries["per_protocol_summary"],
         "avg_input_tokens": round(statistics.mean(input_toks), 1) if input_toks else 0.0,
         "avg_total_tokens": round(statistics.mean(total_toks), 1) if total_toks else 0.0,
         "opened_counts": dict(sorted(opened_counts.items())),

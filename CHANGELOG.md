@@ -11,7 +11,7 @@ All notable changes to `skill-loop` are documented in this file.
 - `engine/harness.py`: raw-trajectory open audit passes prompt file metadata and aggregates `in_prompt_only_counts` without counting prompt mentions as opened.
 - `engine/retro.py`: add `audit_rule_enforcers()` for `architecture`/`type`/`lint_ci`/`test`/`prose_only` enforcers against failure history; `prose_only` count `>=2` -> `UPGRADE_REQUIRED`; architecture-eliminated root causes -> `RETIRE_CANDIDATE`; CLI `--rules` and `--audit-enforcers`, plus trace metadata auto-extraction.
 - `graph.json`: schema `2.6` adds four `INV` root causes, four guards, and `test:v26_eval_hygiene_and_enforcers`, reaching `18/18` structural root-cause coverage (prevented_by + verified_by; structural mapping only, not runtime proof).
-- `SKILL.md`: version `2.6.0`, `6992 B` (`<7000 B`); `references/methodology-loop.md`, `README.md`, and `README.zh-CN.md` updated for v2.6.0; `engine/test_engine.py` adds positive/negative tests for all four groups and CRLF/stdlib Python 3.9/3.12/3.14 compatibility.
+- `SKILL.md`: version `2.6.0`, `6946 B` LF / `6986 B` CRLF (both `<7000 B`); `references/methodology-loop.md`, `README.md`, and `README.zh-CN.md` updated for v2.6.0; `engine/test_engine.py` adds positive/negative tests for all four groups and CRLF/stdlib Python 3.9/3.12/3.14 compatibility.
 
 ## [2.5.0] - 2026-12-29
 

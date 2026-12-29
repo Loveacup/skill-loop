@@ -456,7 +456,9 @@ class TestSkillLoopEngine(unittest.TestCase):
             (sb / "SKILL.md").write_text("hi", encoding="utf-8")
             events = [
                 json.dumps({"type": "tool_execution_start", "toolCallId": "t1", "toolName": "read", "args": {"path": str(sb / "SKILL.md")}}),
+                json.dumps({"type": "tool_execution_end", "toolCallId": "t1", "isError": False}),
                 json.dumps({"type": "tool_execution_start", "toolCallId": "t2", "toolName": "read", "args": {"path": "/etc/hosts"}}),
+                json.dumps({"type": "tool_execution_end", "toolCallId": "t2", "isError": True}),
                 json.dumps({"type": "tool_execution_start", "toolCallId": "t3", "toolName": "grep", "args": {"pattern": "NOT_A_REAL_PATH_TOKEN"}}),
                 json.dumps({"type": "tool_execution_start", "toolCallId": "t4", "toolName": "ls", "args": {"path": "../outside_dir"}}),
             ]
@@ -540,7 +542,7 @@ class TestSkillLoopEngine(unittest.TestCase):
         skill_raw = (pkg / "SKILL.md").read_bytes()
         self.assertLess(len(skill_raw), 7000)
         skill_text = skill_raw.decode("utf-8")
-        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.0$")
+        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.0\r?$")
 
         soul = (pkg / "modules" / "soul.md").read_text(encoding="utf-8")
         self.assertIn("## 6. Compiled Entrypoint Sovereignty, Audience-Typed Archetypes & Asymmetric Channel Thin-Shells", soul)
@@ -1112,6 +1114,11 @@ class TestSkillLoopEngine(unittest.TestCase):
                     "toolCallId": "r1",
                     "toolName": "read",
                     "args": {"path": "docs/spec.id"},
+                }),
+                json.dumps({
+                    "type": "tool_execution_end",
+                    "toolCallId": "r1",
+                    "isError": False,
                 }),
                 json.dumps({
                     "type": "message_end",
@@ -2471,7 +2478,7 @@ class TestSkillLoopEngine(unittest.TestCase):
         skill_raw = (pkg / "SKILL.md").read_bytes()
         self.assertLess(len(skill_raw), 7000)
         skill_text = skill_raw.decode("utf-8")
-        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.0$")
+        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.0\r?$")
         readme = (pkg / "README.md").read_text(encoding="utf-8")
         self.assertIn("v2.6.0", readme)
         self.assertIn("verbosity_bias", readme)
@@ -2734,6 +2741,364 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertIn("significant_bloat", res_anomaly["reason"])
         self.assertNotIn("verbosity_bias", res_anomaly["reason"])
         self.assertFalse(res_anomaly["paired_systematic_verbosity_bias"])
+
+
+    def _v26_real_suite_run(
+        self,
+        td: str,
+        *,
+        judge_mode: str = "normal",
+        nc_mode: str = "both_one",
+        objective_gain: bool = False,
+        max_workers: int = 1,
+    ):
+        calls: list[str] = []
+        judge_state = {"i": 0, "last": 0}
+
+        def verdict(answer: str, idx: int) -> int:
+            if judge_mode == "position_flip":
+                prefer = "A" if idx < 6 else "B"
+                return 1 if answer == prefer else 0
+            return 1 if answer == "B" else 0
+
+        def trial(**kw):
+            s = kw["system_prompt"]
+            calls.append(s)
+            return dict(
+                final_text=s,
+                opened_files=[],
+                usage=dict(input=1, totalTokens=10),
+            )
+
+        def group(state, criteria):
+            idx = judge_state["i"]
+            judge_state["i"] += 1
+            yes = verdict(state["candidate_answer"], idx)
+            judge_state["last"] = yes
+            return dict(
+                judge="stub",
+                pass_rate=yes,
+                usage={},
+                per_criterion={"x": {"verdict": "YES" if yes else "NO"}},
+            )
+
+        def cross(**kw):
+            yes = judge_state["last"]
+            return dict(
+                judge="stub",
+                usage={},
+                pass_rate=yes,
+                per_criterion={"x": {"verdict": "YES" if yes else "NO"}},
+            )
+
+        def probes(t):
+            nc = 1
+            if nc_mode == "a_one_b_zero":
+                nc = 1 if t["final_text"] == "A" else 0
+            out = {"negative_control_score": nc}
+            if objective_gain:
+                out["objective_probe_gain"] = True
+            return out
+
+        sc = dict(
+            id="S",
+            context="do",
+            criteria=["x"],
+            prompt="do",
+            mode="sandbox",
+            conditions={"A": "A", "B": "B"},
+        )
+        with patch.object(harness, "run_pi_trial", side_effect=trial), \
+             patch.object(harness, "get_allowed_models", return_value={"model/primary-a"}), \
+             patch.object(decision_judge, "score_with_group_decision", side_effect=group), \
+             patch.object(decision_judge, "score_with_cross_llm_atomic", side_effect=cross):
+            out = runner.run_ablation_suite(
+                [sc],
+                {"replicates_per_cell": 3},
+                Path(td),
+                max_workers=max_workers,
+                hard_probes_fn=probes,
+            )
+        return out, calls
+
+    def test_v26_real_suite_order_position_flip_and_probe_wiring(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_nc, calls_nc = self._v26_real_suite_run(td, nc_mode="a_one_b_zero")
+            self.assertEqual("".join(calls_nc), "AAABBBBBBAAA")
+            nc_values = [c["negative_control_score"] for c in out_nc["results"]]
+            self.assertEqual(len(nc_values), 4)
+            self.assertTrue(all(v is not None for v in nc_values))
+            self.assertEqual(
+                out_nc["verdicts"]["S"]["paired_validation"]["status"], "CONFIRMED_B"
+            )
+            self.assertEqual(
+                out_nc["verdicts"]["S"]["ratchet"]["tombstone_tag"], "KEEP_BASE"
+            )
+
+            out_ok, calls_ok = self._v26_real_suite_run(
+                td, nc_mode="both_one", objective_gain=True
+            )
+            self.assertEqual("".join(calls_ok), "AAABBBBBBAAA")
+            self.assertEqual(out_ok["verdicts"]["S"]["ratchet"]["verdict"], "KEEP")
+            self.assertTrue(all(c["objective_probe_gain"] for c in out_ok["results"]))
+
+            out_flip, calls_flip = self._v26_real_suite_run(
+                td, judge_mode="position_flip"
+            )
+            self.assertEqual("".join(calls_flip), "AAABBBBBBAAA")
+            paired = out_flip["verdicts"]["S"]["paired_validation"]
+            self.assertEqual(paired["status"], "TIE_ORDER_FLIP")
+            self.assertEqual(paired["winner"], "tie")
+            self.assertFalse(paired["promote"])
+            self.assertEqual(
+                out_flip["verdicts"]["S"]["ratchet"]["tombstone_tag"], "KEEP_BASE"
+            )
+
+            sc = dict(id="S", context="do", criteria=["x"], prompt="do", mode="sandbox")
+            trial = dict(final_text="B", opened_files=[], usage={})
+            fake_d = {
+                "pass_rate": 1.0,
+                "per_criterion": {"x": {"verdict": "YES"}},
+                "usage": {},
+            }
+            fake_l = {
+                "pass_rate": 1.0,
+                "judge": "stub",
+                "per_criterion": {"x": {"verdict": "YES"}},
+                "usage": {},
+            }
+            with patch.object(decision_judge, "score_with_group_decision", return_value=fake_d), \
+                 patch.object(decision_judge, "score_with_cross_llm_atomic", return_value=fake_l):
+                scored = runner.score_trial_dual(
+                    trial,
+                    sc,
+                    "model/primary-a",
+                    hard_probes_fn=lambda _: {
+                        "negative_control_score": 0.25,
+                        "objective_probe_gain": True,
+                    },
+                )
+            self.assertEqual(scored["negative_control_score"], 0.25)
+            self.assertTrue(scored["objective_probe_gain"])
+
+    def test_v26_path_allowlist_truncated_read_and_dedup_exclusion(self):
+        ok = transcript_audit.check_eval_blinding(
+            ["docs/test.md"],
+            filenames=["test.md"],
+            allowed_domain_terms=["docs/test.md"],
+        )
+        self.assertTrue(ok["ok"], ok)
+        bad = transcript_audit.check_eval_blinding(
+            ["judge/test.md"],
+            filenames=["test.md"],
+            allowed_domain_terms=["docs/test.md"],
+        )
+        self.assertFalse(bad["ok"])
+        self.assertIn("judge", bad["hits"])
+        bare = transcript_audit.check_eval_blinding(
+            ["judge/test.md"], allowed_domain_terms=["test.md"]
+        )
+        self.assertFalse(bare["ok"])
+        self.assertIn("judge", bare["hits"])
+
+        for end, expect_open in ((None, False), (True, False), (False, True)):
+            events = [
+                dict(type="prompt", text="docs/file.md"),
+                dict(
+                    type="tool_execution_start",
+                    toolName="read",
+                    toolCallId="r",
+                    args={"path": "docs/file.md"},
+                ),
+            ]
+            if end is not None:
+                events.append(
+                    dict(type="tool_execution_end", toolCallId="r", isError=end)
+                )
+            parsed = transcript_audit.parse_pi_transcript(
+                "\r\n".join(json.dumps(e) for e in events)
+            )
+            if expect_open:
+                self.assertEqual(parsed["opened_files"], ["docs/file.md"])
+                self.assertEqual(parsed["in_prompt_only"], [])
+            else:
+                self.assertEqual(parsed["opened_files"], [])
+                self.assertEqual(parsed["in_prompt_only"], ["docs/file.md"])
+
+        summary = autoresearch.summarize_itt_and_per_protocol(
+            [{"score": 1.0}, {"score": 0.0, "dropped": True, "non_adherent": True}]
+        )
+        self.assertEqual(summary["itt_summary"]["n_allocated"], 2)
+        self.assertEqual(summary["itt_summary"]["n_dropped"], 1)
+        self.assertEqual(summary["itt_summary"]["n_non_adherent"], 1)
+        self.assertEqual(summary["per_protocol_summary"]["n_completed"], 1)
+        self.assertEqual(summary["per_protocol_summary"]["n_excluded"], 1)
+        self.assertAlmostEqual(summary["itt_summary"]["mean_score"], 0.5, places=4)
+        merged = runner._merge_cell_summaries(
+            [{
+                "itt_summary": summary["itt_summary"],
+                "per_protocol_summary": summary["per_protocol_summary"],
+            }]
+        )
+        self.assertEqual(merged["per_protocol_summary"]["n_excluded"], 1)
+
+    def test_v26_baseline_attrition_timeout_dropout_and_auth_stop(self):
+        base = {
+            "median_score": 0,
+            "bytes": 10,
+            "trials": [{"score": 1}, {"dropped": True}, {"dropped": True}],
+        }
+        cand = {
+            "median_score": 0.6,
+            "bytes": 10,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+            "out_of_sandbox_reads": 0,
+            "trials": [{"score": 0.6}] * 3,
+            "paired_validation": autoresearch.evaluate_paired_ab_ba(
+                {"A": 0, "B": 0.6}, {"A": 0, "B": 0.6}
+            ),
+        }
+        res = autoresearch.decide_ratchet(base, cand, {"mode": "optimize"})
+        self.assertEqual(res["verdict"], "DISCARD")
+        self.assertEqual(res["tombstone_tag"], "NO_ENTRY")
+        self.assertIn("baseline", res["reason"])
+        self.assertEqual(res["attrition"]["itt_verdict"]["verdict"], "KEEP")
+        self.assertEqual(res["attrition"]["per_protocol_verdict"]["verdict"], "DISCARD")
+
+        base_nad = {
+            "median_score": 0,
+            "bytes": 10,
+            "trials": [
+                {"score": 0.5},
+                {"score": 1.0, "non_adherent": True},
+            ],
+        }
+        res_nad = autoresearch.decide_ratchet(base_nad, cand, {"mode": "optimize"})
+        self.assertEqual(res_nad["tombstone_tag"], "NO_ENTRY")
+        self.assertIn("non-adherence", res_nad["reason"])
+
+        sc = dict(
+            id="S",
+            context="do",
+            criteria=["x"],
+            prompt="do",
+            mode="sandbox",
+        )
+        fake_d = {
+            "pass_rate": 1.0,
+            "per_criterion": {"x": {"verdict": "YES"}},
+            "usage": {},
+        }
+        fake_l = {
+            "pass_rate": 1.0,
+            "judge": "stub",
+            "per_criterion": {"x": {"verdict": "YES"}},
+            "usage": {},
+        }
+        normal_trial = {
+            "model": "model/primary-a",
+            "mode": "sandbox",
+            "elapsed_s": 0.0,
+            "final_text": "B",
+            "assistant_turns": 1,
+            "usage": {
+                "input": 1,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "reasoning": 0,
+                "totalTokens": 1,
+            },
+            "tool_calls": [],
+            "opened_files": [],
+            "prompt_files": [],
+            "in_prompt_only": [],
+            "out_of_sandbox_files": [],
+            "out_of_sandbox_count": 0,
+            "search_targets": [],
+            "file_audit": {},
+            "stderr_bytes": 0,
+        }
+        state = {"n": 0}
+
+        def flaky_trial(**kw):
+            state["n"] += 1
+            if state["n"] == 1:
+                raise subprocess.TimeoutExpired("stub", 1)
+            return dict(normal_trial)
+
+        with patch.object(harness, "run_pi_trial", side_effect=flaky_trial), \
+             patch.object(harness, "get_allowed_models", return_value=TEST_ALLOWED), \
+             patch.object(decision_judge, "score_with_group_decision", return_value=fake_d), \
+             patch.object(decision_judge, "score_with_cross_llm_atomic", return_value=fake_l):
+            cell = runner.run_ablation_cell(
+                sc, "B", "B", model="model/primary-a", n=3, max_workers=1
+            )
+        self.assertEqual(cell["itt_summary"]["n_allocated"], 3)
+        self.assertEqual(cell["itt_summary"]["n_dropped"], 1)
+        self.assertEqual(cell["itt_summary"]["scores"], [0.0, 1.0, 1.0])
+        self.assertEqual(cell["per_protocol_summary"]["n_completed"], 2)
+        self.assertAlmostEqual(
+            cell["itt_summary"]["mean_score"], 0.6667, places=4
+        )
+        cell_keys = list(cell.keys())
+        self.assertLess(
+            cell_keys.index("itt_summary"), cell_keys.index("per_protocol_summary")
+        )
+
+        auth_calls = {"n": 0}
+
+        def auth_trial(**kw):
+            auth_calls["n"] += 1
+            raise decision_judge.AuthorizedModelError("quota exceeded")
+
+        with patch.object(harness, "run_pi_trial", side_effect=auth_trial), \
+             patch.object(harness, "get_allowed_models", return_value=TEST_ALLOWED):
+            with self.assertRaises(decision_judge.AuthorizedModelError):
+                harness.run_replicates(
+                    model="model/primary-a",
+                    system_prompt="s",
+                    user_prompt="u",
+                    n=3,
+                    max_workers=1,
+                    allowed_models=TEST_ALLOWED,
+                )
+        self.assertEqual(auth_calls["n"], 1)
+
+        for signal_text in (
+            "HTTP 403 forbidden",
+            "HTTP 429 rate limit",
+            "quota exceeded",
+            "unauthorized",
+        ):
+            def timeout_with_signal(**kw):
+                raise subprocess.TimeoutExpired(
+                    "stub", 1, output=signal_text
+                )
+
+            with patch.object(harness, "run_pi_trial", side_effect=timeout_with_signal), \
+                 patch.object(harness, "get_allowed_models", return_value=TEST_ALLOWED):
+                with self.assertRaises(decision_judge.AuthorizedModelError):
+                    harness.run_replicates(
+                        model="model/primary-a",
+                        system_prompt="s",
+                        user_prompt="u",
+                        n=1,
+                        max_workers=1,
+                        allowed_models=TEST_ALLOWED,
+                    )
+
+    def test_v26_skill_bytes_both_newlines_and_version_cr(self):
+        raw = (ENGINE_DIR.parent / "SKILL.md").read_bytes()
+        lf = raw.replace(b"\r\n", b"\n")
+        crlf = lf.replace(b"\n", b"\r\n")
+        self.assertLess(len(lf), 7000)
+        self.assertLess(len(crlf), 7000)
+        for data in (lf, crlf):
+            self.assertRegex(
+                data.decode("utf-8"), r"(?m)^version: 2\.6\.0\r?$"
+            )
 
 if __name__ == "__main__":
     unittest.main()

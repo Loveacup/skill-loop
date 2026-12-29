@@ -62,7 +62,7 @@ def _merge_cell_summaries(cells: list[dict]) -> dict | None:
         "median_score": _median_value(pp_scores),
         "n_allocated": n_allocated,
         "n_completed": n_completed,
-        "n_excluded": n_dropped + n_non_adherent,
+        "n_excluded": max(0, n_allocated - n_completed),
     }
     return {
         "itt_summary": itt_summary,
@@ -117,6 +117,21 @@ def score_trial_dual(
     l_gated["pass_rate"] = score
     cmp_res = decision_judge.compare_judges(d_res, l_gated)
 
+    raw_nc = probes.get("negative_control_score", probes.get("negative_control"))
+    if isinstance(raw_nc, dict):
+        raw_nc = raw_nc.get("median_score", raw_nc.get("mean_score", raw_nc.get("score")))
+    nc_val = autoresearch._parse_finite(raw_nc)
+    probe_gain = False
+    for gain_key in ("objective_probe_gain", "probe_gain"):
+        raw_gain = probes.get(gain_key)
+        if raw_gain is True:
+            probe_gain = True
+            break
+        gain_num = autoresearch._parse_finite(raw_gain)
+        if gain_num is not None and gain_num > 0:
+            probe_gain = True
+            break
+
     return {
         "score": score,
         "decision_pass_rate": d_res["pass_rate"],
@@ -126,6 +141,8 @@ def score_trial_dual(
         "judge_model": l_res["judge"],
         "judge_usage": l_res["usage"],
         "probes": probes,
+        "negative_control_score": nc_val,
+        "objective_probe_gain": probe_gain,
         "compare": cmp_res,
     }
 
@@ -145,6 +162,7 @@ def run_ablation_cell(
     scorer_fn=None,
     order: str | None = None,
     allowed_domain_terms=None,
+    max_workers: int | None = None,
 ) -> dict:
     blinding_paths: list[str] = []
     blinding_names: list[str] = []
@@ -171,6 +189,9 @@ def run_ablation_cell(
     use_scorer = scorer_fn or (
         lambda tr: score_trial_dual(tr, scenario, model, hard_probes_fn=hard_probes_fn)
     )
+    replicate_workers = (
+        min(3, max(1, n)) if max_workers is None else max(1, int(max_workers))
+    )
     agg = replicates_runner(
         model=model,
         system_prompt=system_prompt,
@@ -180,7 +201,7 @@ def run_ablation_cell(
         fixture_dir=fixture_dir if scenario.get("mode", "qa") == "sandbox" else None,
         tools=tools,
         timeout=timeout,
-        max_workers=min(3, max(1, n)),
+        max_workers=replicate_workers,
         scorer=use_scorer,
     )
     criterion_failures: dict[str, int] = {}
@@ -192,27 +213,51 @@ def run_ablation_cell(
             if verdict != "YES":
                 criterion_failures[cid] = criterion_failures.get(cid, 0) + 1
 
-    c_cmp = sum(t["scored"]["compare"]["compared"] for t in agg["trials"])
-    c_agr = sum(t["scored"]["compare"]["agree"] for t in agg["trials"])
-    c_amb = sum(t["scored"]["compare"]["ambiguous"] for t in agg["trials"])
+    c_cmp = c_agr = c_amb = 0
+    d_rates = []
+    for trial in agg["trials"]:
+        scored = trial.get("scored") or {}
+        cmp = scored.get("compare") or {}
+        c_cmp += int(cmp.get("compared") or 0)
+        c_agr += int(cmp.get("agree") or 0)
+        c_amb += int(cmp.get("ambiguous") or 0)
+        rate = autoresearch._parse_finite(scored.get("decision_pass_rate"))
+        if rate is not None:
+            d_rates.append(rate)
     agr_rate = round(c_agr / c_cmp, 4) if c_cmp else 0.0
-    d_rates = [t["scored"]["decision_pass_rate"] for t in agg["trials"]]
     fails = autoresearch.extract_recurring_failures(agg["trials"], min_occurrences=1)
     summaries = autoresearch.summarize_itt_and_per_protocol(agg["trials"])
     nc_values: list[float] = []
     probe_gain = False
     for trial in agg["trials"]:
         scored = trial.get("scored") or {}
-        for source in (trial, scored):
-            raw_nc = source.get("negative_control_score", source.get("negative_control"))
+        sources = (trial, scored, trial.get("probes"), scored.get("probes"))
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            raw_nc = source.get("negative_control_score")
+            if raw_nc is None:
+                raw_nc = source.get("negative_control")
             if isinstance(raw_nc, dict):
                 raw_nc = raw_nc.get("median_score", raw_nc.get("mean_score", raw_nc.get("score")))
             nc_val = autoresearch._parse_finite(raw_nc)
             if nc_val is not None:
                 nc_values.append(nc_val)
                 break
-        if scored.get("objective_probe_gain") is True or trial.get("objective_probe_gain") is True:
-            probe_gain = True
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            for gain_key in ("objective_probe_gain", "probe_gain"):
+                raw_gain = source.get(gain_key)
+                if raw_gain is True:
+                    probe_gain = True
+                    break
+                gain_num = autoresearch._parse_finite(raw_gain)
+                if gain_num is not None and gain_num > 0:
+                    probe_gain = True
+                    break
+            if probe_gain:
+                break
     if not nc_values:
         scenario_nc = scenario.get("negative_control_score")
         if scenario_nc is not None:
@@ -254,9 +299,9 @@ def run_ablation_cell(
         ),
         "objective_probe_gain": probe_gain,
         "mismatches": [
-            {"rep": t["replicate"], "mm": t["scored"]["compare"]["mismatches"]}
+            {"rep": t["replicate"], "mm": (t.get("scored") or {}).get("compare", {}).get("mismatches")}
             for t in agg["trials"]
-            if t["scored"]["compare"]["mismatches"]
+            if ((t.get("scored") or {}).get("compare") or {}).get("mismatches")
         ],
     }
 
@@ -277,19 +322,28 @@ def run_ablation_suite(
     if tsv_path.exists():
         tsv_path.unlink()
 
-    jobs = []
+    jobs_ab = []
+    jobs_ba = []
+    jobs_other = []
     for sc in scenarios:
         allowed_terms = sc.get("allowed_domain_terms", protocol.get("allowed_domain_terms"))
-        for cond, prompt_text in sc["conditions"].items():
-            order_values = ("AB", "BA") if cond in ("A", "B") else (None,)
-            for order in order_values:
-                jobs.append((sc, cond, prompt_text, order, allowed_terms))
+        conditions = sc["conditions"]
+        for cond in ("A", "B"):
+            if cond in conditions:
+                jobs_ab.append((sc, cond, conditions[cond], "AB", allowed_terms))
+        for cond in ("B", "A"):
+            if cond in conditions:
+                jobs_ba.append((sc, cond, conditions[cond], "BA", allowed_terms))
+        for cond, prompt_text in conditions.items():
+            if cond not in ("A", "B"):
+                jobs_other.append((sc, cond, prompt_text, None, allowed_terms))
 
-    results: list[dict] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as ex:
-        futs = [
-            ex.submit(
-                run_ablation_cell,
+    def _run_jobs(job_list):
+        if not job_list:
+            return []
+        def _call(job):
+            sc, cond, prompt_text, order, allowed_terms = job
+            return run_ablation_cell(
                 sc,
                 cond,
                 prompt_text,
@@ -301,11 +355,20 @@ def run_ablation_suite(
                 hard_probes_fn=hard_probes_fn,
                 order=order,
                 allowed_domain_terms=allowed_terms,
+                max_workers=max_workers,
             )
-            for sc, cond, prompt_text, order, allowed_terms in jobs
-        ]
-        for fut in as_completed(futs):
-            results.append(fut.result())
+        if max_workers <= 1:
+            return [_call(job) for job in job_list]
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(job_list))) as ex:
+            futs = [ex.submit(_call, job) for job in job_list]
+            return [fut.result() for fut in futs]
+
+    # Real comparison entry: execute and score the complete AB pass first, then
+    # the complete BA pass (reverse arm order), so order bias is observable.
+    results: list[dict] = []
+    results.extend(_run_jobs(jobs_ab))
+    results.extend(_run_jobs(jobs_ba))
+    results.extend(_run_jobs(jobs_other))
 
     results.sort(key=lambda r: (r["scenario"], r["cond"], r.get("order") or ""))
     by_key = {(r["scenario"], r["cond"], r.get("order")): r for r in results}

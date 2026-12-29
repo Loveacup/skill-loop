@@ -564,7 +564,9 @@ def summarize_itt_and_per_protocol(trials) -> dict:
         pp_scores,
         n_allocated=allocated_n,
         n_completed=len(pp_scores),
-        n_excluded=dropped_n + non_adherent_n,
+        # Deduplicate trials flagged both dropped and non-adherent: exclusion is
+        # always allocated minus completed, never sum of overlapping flags.
+        n_excluded=max(0, allocated_n - len(pp_scores)),
     )
     return {
         "itt_summary": itt_summary,
@@ -606,25 +608,96 @@ def _summary_score(summary: dict) -> float | None:
     return None
 
 
-def _attrition_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
-    cand_sums = _extract_cell_summaries(candidate)
-    if cand_sums is None:
+def _arm_attrition_info(sums: dict | None) -> dict | None:
+    if sums is None:
         return None
-    c_itt = cand_sums["itt_summary"]
-    c_pp = cand_sums["per_protocol_summary"]
-    c_n_alloc = int(c_itt.get("n_allocated") or cand_sums.get("n_allocated") or 0)
-    c_n_completed = int(c_pp.get("n_completed") or c_pp.get("n") or len(c_pp.get("scores") or []))
-    c_dropped = max(int(cand_sums.get("n_dropped") or 0), max(0, c_n_alloc - c_n_completed))
-    c_non_adherent = int(cand_sums.get("n_non_adherent") or 0)
-    if c_dropped <= 0 and c_non_adherent <= 0:
+    itt = sums["itt_summary"]
+    pp = sums["per_protocol_summary"]
+    n_alloc = int(itt.get("n_allocated") or sums.get("n_allocated") or 0)
+    n_completed = int(pp.get("n_completed") or pp.get("n") or len(pp.get("scores") or []))
+    n_dropped = int(sums.get("n_dropped") or itt.get("n_dropped") or 0)
+    n_non_adherent = int(sums.get("n_non_adherent") or itt.get("n_non_adherent") or 0)
+    n_excluded = max(0, n_alloc - n_completed, int(pp.get("n_excluded") or 0))
+    return {
+        "itt_summary": itt,
+        "per_protocol_summary": pp,
+        "n_allocated": n_alloc,
+        "n_completed": n_completed,
+        "n_dropped": n_dropped,
+        "n_non_adherent": n_non_adherent,
+        "n_excluded": n_excluded,
+        "has_attrition": bool(n_dropped > 0 or n_non_adherent > 0 or n_excluded > 0),
+    }
+
+
+def _container_attrition_flag(container: dict) -> bool:
+    if not isinstance(container, dict):
+        return False
+    for key in (
+        "n_dropped",
+        "n_non_adherent",
+        "dropped_count",
+        "non_adherent_count",
+    ):
+        val = container.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            return True
+    itt = container.get("itt_summary")
+    if isinstance(itt, dict):
+        for key in ("n_dropped", "n_non_adherent"):
+            val = itt.get(key)
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+                return True
+    pp = container.get("per_protocol_summary")
+    if isinstance(pp, dict):
+        val = pp.get("n_excluded")
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            return True
+    return False
+
+
+def _attrition_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
+    """Compare ITT first, then per-protocol, whenever EITHER arm has attrition.
+
+    Any dropout or non-adherence in baseline or candidate forces both summaries
+    to be compared; a promotion flip between ITT and per-protocol fails closed
+    with NO_ENTRY. Double-flagged trials are excluded once via allocated minus
+    completed.
+    """
+    base_sums = _extract_cell_summaries(baseline)
+    cand_sums = _extract_cell_summaries(candidate)
+    base_info = _arm_attrition_info(base_sums)
+    cand_info = _arm_attrition_info(cand_sums)
+    base_flag = _container_attrition_flag(baseline)
+    cand_flag = _container_attrition_flag(candidate)
+    base_has = bool((base_info and base_info["has_attrition"]) or base_flag)
+    cand_has = bool((cand_info and cand_info["has_attrition"]) or cand_flag)
+    if not base_has and not cand_has:
         return None
 
-    base_sums = _extract_cell_summaries(baseline)
-    base_itt_score = _summary_score(base_sums["itt_summary"]) if base_sums else _parse_finite(baseline.get("median_score"))
-    base_pp_score = _summary_score(base_sums["per_protocol_summary"]) if base_sums else _parse_finite(baseline.get("median_score"))
-    cand_itt_score = _summary_score(c_itt)
-    cand_pp_score = _summary_score(c_pp)
-    if None in (base_itt_score, base_pp_score, cand_itt_score, cand_pp_score):
+    if cand_sums is None or (base_has and base_sums is None):
+        available_itt = cand_info["itt_summary"] if cand_info else {}
+        available_pp = cand_info["per_protocol_summary"] if cand_info else {}
+        return {
+            "itt_summary": available_itt,
+            "per_protocol_summary": available_pp,
+            "n_dropped": cand_info["n_dropped"] if cand_info else 0,
+            "n_non_adherent": cand_info["n_non_adherent"] if cand_info else 0,
+            "fail_closed": True,
+            "reason": "attrition present without ITT/per-protocol summaries; fail closed",
+        }
+
+    c_itt = cand_sums["itt_summary"]
+    c_pp = cand_sums["per_protocol_summary"]
+    b_itt_score = _summary_score(base_info["itt_summary"]) if base_info else _parse_finite(baseline.get("median_score"))
+    b_pp_score = _summary_score(base_info["per_protocol_summary"]) if base_info else _parse_finite(baseline.get("median_score"))
+    c_itt_score = _summary_score(c_itt)
+    c_pp_score = _summary_score(c_pp)
+    c_n_alloc = cand_info["n_allocated"] if cand_info else 0
+    c_n_completed = cand_info["n_completed"] if cand_info else 0
+    c_dropped = cand_info["n_dropped"] if cand_info else 0
+    c_non_adherent = cand_info["n_non_adherent"] if cand_info else 0
+    if None in (b_itt_score, b_pp_score, c_itt_score, c_pp_score):
         return {
             "itt_summary": c_itt,
             "per_protocol_summary": c_pp,
@@ -634,23 +707,32 @@ def _attrition_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
             "reason": "invalid/missing ITT or per-protocol summary scores; fail closed",
         }
 
-    base_itt = dict(baseline, median_score=base_itt_score)
-    base_pp = dict(baseline, median_score=base_pp_score)
-    cand_itt = dict(candidate, median_score=cand_itt_score)
-    cand_pp = dict(candidate, median_score=cand_pp_score)
+    base_itt = dict(baseline, median_score=b_itt_score)
+    base_pp = dict(baseline, median_score=b_pp_score)
+    cand_itt = dict(candidate, median_score=c_itt_score)
+    cand_pp = dict(candidate, median_score=c_pp_score)
     itt_verdict = _decide_ratchet_core(base_itt, cand_itt, rule)
     pp_verdict = _decide_ratchet_core(base_pp, cand_pp, rule)
     itt_promotes = itt_verdict.get("verdict") == "KEEP"
     pp_promotes = pp_verdict.get("verdict") == "KEEP"
     fail_closed = itt_promotes != pp_promotes
+    base_tag = ""
+    if base_info and base_info["has_attrition"]:
+        base_tag = (
+            f"baseline(n_allocated={base_info['n_allocated']}, n_dropped={base_info['n_dropped']}, "
+            f"n_non_adherent={base_info['n_non_adherent']}, n_excluded={base_info['n_excluded']}) "
+        )
+    cand_tag = (
+        f"candidate(n_allocated={c_n_alloc}, n_dropped={c_dropped}, "
+        f"n_non_adherent={c_non_adherent}, n_excluded={cand_info['n_excluded'] if cand_info else 0})"
+    )
     reason = ""
     if fail_closed:
         reason = (
-            "dropout/non-adherence can flip promotion: "
-            f"itt_summary mean={cand_itt_score} (n_allocated={c_itt.get('n_allocated', c_n_alloc)}, "
-            f"n_dropped={c_dropped}, n_non_adherent={c_non_adherent}) -> {itt_verdict.get('verdict')}; "
-            f"per_protocol_summary mean={cand_pp_score} (n_completed={c_n_completed}) -> {pp_verdict.get('verdict')}; "
-            "fail closed"
+            f"dropout/non-adherence can flip promotion: {base_tag}{cand_tag}: "
+            f"itt_summary baseline={b_itt_score} candidate={c_itt_score} -> {itt_verdict.get('verdict')}; "
+            f"per_protocol_summary baseline={b_pp_score} candidate={c_pp_score} "
+            f"(n_completed={c_n_completed}) -> {pp_verdict.get('verdict')}; fail closed"
         )
     return {
         "itt_summary": c_itt,
@@ -662,7 +744,6 @@ def _attrition_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
         "fail_closed": fail_closed,
         "reason": reason,
     }
-
 
 def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
     attrition = _attrition_gate(baseline, candidate, rule)

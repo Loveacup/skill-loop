@@ -439,9 +439,10 @@ def _normalize_term_input(value: object) -> list[str]:
     return [str(value)]
 
 
-def _prepare_allowed_domain_terms(allowed_domain_terms: object) -> tuple[set[str], set[str], list[str]]:
+def _prepare_allowed_domain_terms(allowed_domain_terms: object) -> tuple[set[str], set[str], set[str], list[str]]:
     allowed_tokens: set[str] = set()
     allowed_paths: set[str] = set()
+    allowed_basenames: set[str] = set()
     raw_terms = _normalize_term_input(allowed_domain_terms)
     for raw in raw_terms:
         term = raw.strip().lower().replace("\\", "/")
@@ -452,8 +453,11 @@ def _prepare_allowed_domain_terms(allowed_domain_terms: object) -> tuple[set[str
             continue
         cleaned = term.lstrip("./")
         allowed_paths.add(cleaned)
-        allowed_paths.add(cleaned.rsplit("/", 1)[-1])
-    return allowed_tokens, allowed_paths, sorted(set(raw_terms))
+        if "/" not in cleaned:
+            allowed_basenames.add(cleaned)
+        else:
+            allowed_basenames.add(cleaned.rsplit("/", 1)[-1])
+    return allowed_tokens, allowed_paths, allowed_basenames, sorted(set(raw_terms))
 
 
 def _scan_blinding_text(
@@ -463,6 +467,7 @@ def _scan_blinding_text(
     forbidden: frozenset[str],
     allowed_tokens: set[str],
     allowed_paths: set[str],
+    allowed_basenames: set[str],
     allow_path_exemption: bool,
     violations: list[dict],
 ) -> None:
@@ -472,8 +477,11 @@ def _scan_blinding_text(
     normalized = text.strip().replace("\\", "/")
     if allow_path_exemption:
         key = normalized.lstrip("./").lower()
-        base = key.rsplit("/", 1)[-1]
-        if key in allowed_paths or base in allowed_paths:
+        # Exact path allowance only. A basename may exempt a standalone
+        # filename field, but never a different path with the same basename.
+        if key in allowed_paths:
+            return
+        if field == "filename" and "/" not in key and key in allowed_basenames:
             return
     seen_terms: set[str] = set()
     for match in _WORD_TOKEN_RE.finditer(normalized):
@@ -499,13 +507,13 @@ def check_eval_blinding(
     Terms are matched as whole alphanumeric tokens (snake_case/kebab-case/path separators
     split tokens), so 'latest'/'contest'/'testing' do not match 'test'/'eval'. Only exact
     terms listed in allowed_domain_terms are exempted; path-like allowlist entries exempt
-    that exact path or basename and nothing else.
+    that exact path (or a standalone filename basename) and never skip a different path.
     """
     if forbidden_terms is None:
         forbidden = EVAL_BLINDING_TERMS
     else:
         forbidden = frozenset(str(t).strip().lower() for t in _normalize_term_input(forbidden_terms) if str(t).strip())
-    allowed_tokens, allowed_paths, allowed_raw = _prepare_allowed_domain_terms(allowed_domain_terms)
+    allowed_tokens, allowed_paths, allowed_basenames, allowed_raw = _prepare_allowed_domain_terms(allowed_domain_terms)
 
     path_values = _normalize_term_input(
         candidate_paths if candidate_paths is not None else (paths if paths is not None else workspace_paths)
@@ -527,6 +535,7 @@ def check_eval_blinding(
             forbidden=forbidden,
             allowed_tokens=allowed_tokens,
             allowed_paths=allowed_paths,
+            allowed_basenames=allowed_basenames,
             allow_path_exemption=True,
             violations=violations,
         )
@@ -537,6 +546,7 @@ def check_eval_blinding(
             forbidden=forbidden,
             allowed_tokens=allowed_tokens,
             allowed_paths=allowed_paths,
+            allowed_basenames=allowed_basenames,
             allow_path_exemption=True,
             violations=violations,
         )
@@ -547,6 +557,7 @@ def check_eval_blinding(
             forbidden=forbidden,
             allowed_tokens=allowed_tokens,
             allowed_paths=allowed_paths,
+            allowed_basenames=allowed_basenames,
             allow_path_exemption=False,
             violations=violations,
         )
@@ -656,6 +667,7 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
                 "toolName": tname,
                 "args": args,
                 "isError": False,
+                "ended": False,
             }
             tool_calls_by_id[cid] = entry
             tool_call_order.append(cid)
@@ -665,7 +677,6 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
                 norm, escaped = _classify_path(str(raw_p), sandbox_root)
                 if norm:
                     entry["opened_path"] = norm
-                    opened_files.add(norm)
                     if escaped:
                         out_of_sandbox_files.add(norm)
             elif tname in ("grep", "find", "ls"):
@@ -692,7 +703,11 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
             cid = str(ev.get("toolCallId") or "")
             is_err = bool(ev.get("isError"))
             if cid in tool_calls_by_id:
-                tool_calls_by_id[cid]["isError"] = is_err
+                entry = tool_calls_by_id[cid]
+                entry["isError"] = is_err
+                entry["ended"] = True
+                if entry.get("opened_path") and not is_err:
+                    opened_files.add(entry["opened_path"])
             if is_err:
                 result = ev.get("result") or {}
                 txt = _extract_text_blocks(result.get("content")) if isinstance(result, dict) else str(result)
@@ -712,7 +727,7 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
     opened_files = {
         entry["opened_path"]
         for entry in tool_calls_by_id.values()
-        if entry.get("opened_path") and not entry.get("isError")
+        if entry.get("opened_path") and entry.get("ended") and not entry.get("isError")
     }
     in_prompt_only = sorted(prompt_files - opened_files)
 
