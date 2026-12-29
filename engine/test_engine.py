@@ -2519,5 +2519,221 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertEqual(cov["uncovered_root_causes"], [])
         self.assertEqual(cov["unverified_root_causes"], [])
 
+
+    def test_v26_paired_real_entry_without_switch_missing_order_and_flip_tie(self):
+        # Deliberately omit rule["require_paired_ab_ba"]: the real paired entry
+        # must still block missing reverse order and tie on order flip.
+        rule = {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0}
+        self.assertNotIn("require_paired_ab_ba", rule)
+        base = {"median_score": 0.5, "bytes": 1000, "negative_control_score": 1.0}
+        cand = {
+            "median_score": 0.9,
+            "bytes": 1000,
+            "spread": 0.0,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+            "negative_control_score": 1.0,
+        }
+        forward = {
+            "A": {"median_score": 0.5, "sys_bytes": 1000},
+            "B": {"median_score": 0.9, "sys_bytes": 1000},
+        }
+        for missing in (
+            autoresearch.evaluate_paired_ab_ba(forward, None),
+            autoresearch.evaluate_paired_ab_ba({"AB": forward, "BA": None}),
+            autoresearch.evaluate_paired_ab_ba(forward, {"A": {"median_score": 0.4}}),
+            autoresearch.normalize_paired_ab_ba(forward),
+        ):
+            self.assertEqual(missing["status"], "MISSING_ORDER")
+            self.assertTrue(missing["missing_order"])
+            self.assertFalse(missing["promote"])
+            res = autoresearch.decide_ratchet(base, dict(cand, paired_validation=missing), rule)
+            self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "NO_ENTRY"))
+            self.assertIn("paired", res["reason"])
+
+        flip_forward = {
+            "A": {"median_score": 0.5, "sys_bytes": 1000},
+            "B": {"median_score": 0.9, "sys_bytes": 1000},
+        }
+        flip_reverse = {
+            "A": {"median_score": 0.9, "sys_bytes": 1000},
+            "B": {"median_score": 0.5, "sys_bytes": 1000},
+        }
+        flipped = autoresearch.evaluate_paired_ab_ba(flip_forward, flip_reverse)
+        self.assertEqual(flipped["status"], "TIE_ORDER_FLIP")
+        self.assertTrue(flipped["order_flip"])
+        self.assertEqual(flipped["winner"], "tie")
+        self.assertFalse(flipped["promote"])
+        res = autoresearch.decide_ratchet(base, dict(cand, paired_validation=flipped), rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertIn("TIE_ORDER_FLIP", res["reason"])
+
+        confirmed = autoresearch.evaluate_paired_ab_ba(
+            forward,
+            {"A": {"median_score": 0.4, "sys_bytes": 1000}, "B": {"median_score": 0.7, "sys_bytes": 1000}},
+        )
+        self.assertEqual(confirmed["status"], "CONFIRMED_B")
+        self.assertTrue(confirmed["promote"])
+        res = autoresearch.decide_ratchet(base, dict(cand, paired_validation=confirmed), rule)
+        self.assertEqual(res["verdict"], "KEEP")
+
+    def test_v26_verbosity_bias_systematic_denominator_threshold_and_counterexamples(self):
+        self.assertEqual(autoresearch.VERBOSITY_BIAS_RATIO, 1.25)
+        self.assertEqual(autoresearch.VERBOSITY_BIAS_MIN_SAMPLES, 2)
+        systematic = autoresearch.evaluate_verbosity_bias(
+            [
+                {"winner_bytes": 1500, "loser_bytes": 1000, "winner_tokens": 1600, "loser_tokens": 1000},
+                {"winner_bytes": 1400, "loser_bytes": 1000, "winner_tokens": 1500, "loser_tokens": 1000},
+                {"winner_bytes": 1300, "loser_bytes": 1000, "winner_tokens": 1250, "loser_tokens": 1000},
+            ]
+        )
+        self.assertTrue(systematic["verbosity_bias"])
+        self.assertTrue(systematic["significant_bloat"])
+        self.assertEqual(systematic["denominator"], {"bytes": 3, "tokens": 3})
+        self.assertEqual(systematic["high_counts"], {"bytes": 3, "tokens": 3})
+        self.assertEqual(systematic["threshold"], 1.25)
+        self.assertEqual(systematic["min_samples"], 2)
+        self.assertAlmostEqual(systematic["median_ratios"]["bytes"], 1.4)
+        self.assertAlmostEqual(systematic["median_ratios"]["tokens"], 1.5)
+
+        majority = autoresearch.evaluate_verbosity_bias(
+            [
+                {"tokens_ratio": 1.25},
+                {"tokens_ratio": 1.5},
+                {"tokens_ratio": 1.0},
+            ]
+        )
+        self.assertEqual(majority["denominator"], {"bytes": 0, "tokens": 3})
+        self.assertEqual(majority["high_counts"]["tokens"], 2)
+        self.assertTrue(majority["verbosity_bias"])
+
+        single3 = autoresearch.evaluate_verbosity_bias(
+            [{"tokens_ratio": 3.0}, {"tokens_ratio": 1.0}, {"tokens_ratio": 1.0}]
+        )
+        self.assertEqual(single3["denominator"]["tokens"], 3)
+        self.assertEqual(single3["high_counts"]["tokens"], 1)
+        self.assertFalse(single3["verbosity_bias"])
+        self.assertFalse(single3["significant_bloat"])
+
+        single2 = autoresearch.evaluate_verbosity_bias(
+            [{"bytes_ratio": 2.0}, {"bytes_ratio": 1.0}]
+        )
+        self.assertEqual(single2["denominator"]["bytes"], 2)
+        self.assertEqual(single2["high_counts"]["bytes"], 1)
+        self.assertFalse(single2["verbosity_bias"])
+
+        below = autoresearch.evaluate_verbosity_bias(
+            [{"bytes_ratio": 1.24}, {"bytes_ratio": 1.24}]
+        )
+        self.assertFalse(below["verbosity_bias"])
+
+        with_probe = autoresearch.evaluate_verbosity_bias(
+            [{"bytes_ratio": 1.5, "probe_gain": True}, {"bytes_ratio": 1.5}]
+        )
+        self.assertTrue(with_probe["significant_bloat"])
+        self.assertFalse(with_probe["verbosity_bias"])
+
+        missing = autoresearch.evaluate_verbosity_bias(
+            [{"bytes_ratio": 1.5}, {"bytes_ratio": None}, {"tokens_ratio": 0.0}]
+        )
+        self.assertEqual(missing["denominator"], {"bytes": 1, "tokens": 0})
+        self.assertFalse(missing["verbosity_bias"])
+
+        long_forward = {
+            "A": {"median_score": 0.5, "sys_bytes": 1000, "avg_total_tokens": 1000},
+            "B": {"median_score": 0.9, "sys_bytes": 1500, "avg_total_tokens": 1300},
+        }
+        long_reverse = {
+            "A": {"median_score": 0.4, "sys_bytes": 1000, "avg_total_tokens": 1000},
+            "B": {"median_score": 0.8, "sys_bytes": 1500, "avg_total_tokens": 1300},
+        }
+        bias = autoresearch.evaluate_paired_ab_ba(long_forward, long_reverse)
+        self.assertEqual(bias["status"], "VERBOSITY_BIAS")
+        self.assertTrue(bias["verbosity_bias"])
+        self.assertFalse(bias["promote"])
+        self.assertEqual(bias["verbosity_evidence"]["denominator"], {"bytes": 2, "tokens": 2})
+        self.assertEqual(bias["verbosity_evidence"]["high_counts"], {"bytes": 2, "tokens": 2})
+
+        anomaly_forward = {
+            "A": {"median_score": 0.5, "sys_bytes": 1000, "avg_total_tokens": 1000},
+            "B": {"median_score": 0.9, "sys_bytes": 1000, "avg_total_tokens": 3000},
+        }
+        anomaly_reverse = {
+            "A": {"median_score": 0.4, "sys_bytes": 1000, "avg_total_tokens": 1000},
+            "B": {"median_score": 0.8, "sys_bytes": 1000, "avg_total_tokens": 1000},
+        }
+        anomaly = autoresearch.evaluate_paired_ab_ba(anomaly_forward, anomaly_reverse)
+        self.assertEqual(anomaly["status"], "CONFIRMED_B")
+        self.assertFalse(anomaly["verbosity_bias"])
+        self.assertTrue(anomaly["promote"])
+        self.assertEqual(anomaly["verbosity_evidence"]["denominator"]["tokens"], 2)
+        self.assertEqual(anomaly["verbosity_evidence"]["high_counts"]["tokens"], 1)
+
+        def paired_outcomes(b_outcomes_ab, b_outcomes_ba):
+            a_outcomes = [
+                {"sys_bytes": 1000, "avg_total_tokens": 1000},
+                {"sys_bytes": 1000, "avg_total_tokens": 1000},
+            ]
+            return (
+                {"A": {"median_score": 0.5, "outcomes": a_outcomes}, "B": {"median_score": 0.9, "outcomes": b_outcomes_ab}},
+                {"A": {"median_score": 0.4, "outcomes": a_outcomes}, "B": {"median_score": 0.8, "outcomes": b_outcomes_ba}},
+            )
+
+        sys_forward, sys_reverse = paired_outcomes(
+            [{"sys_bytes": 1500, "avg_total_tokens": 1300}, {"sys_bytes": 1500, "avg_total_tokens": 1300}],
+            [{"sys_bytes": 1500, "avg_total_tokens": 1300}, {"sys_bytes": 1500, "avg_total_tokens": 1300}],
+        )
+        sys_paired = autoresearch.evaluate_paired_ab_ba(sys_forward, sys_reverse)
+        self.assertEqual(sys_paired["status"], "VERBOSITY_BIAS")
+        self.assertTrue(sys_paired["verbosity_bias"])
+        self.assertEqual(sys_paired["verbosity_evidence"]["denominator"], {"bytes": 4, "tokens": 4})
+        self.assertEqual(sys_paired["verbosity_evidence"]["high_counts"], {"bytes": 4, "tokens": 4})
+
+        an_forward, an_reverse = paired_outcomes(
+            [{"sys_bytes": 3000, "avg_total_tokens": 3000}, {"sys_bytes": 1000, "avg_total_tokens": 1000}],
+            [{"sys_bytes": 1000, "avg_total_tokens": 1000}, {"sys_bytes": 1000, "avg_total_tokens": 1000}],
+        )
+        an_paired = autoresearch.evaluate_paired_ab_ba(an_forward, an_reverse)
+        self.assertEqual(an_paired["status"], "CONFIRMED_B")
+        self.assertFalse(an_paired["verbosity_bias"])
+        self.assertTrue(an_paired["promote"])
+        self.assertEqual(an_paired["verbosity_evidence"]["denominator"]["tokens"], 4)
+        self.assertEqual(an_paired["verbosity_evidence"]["high_counts"]["tokens"], 1)
+
+        rule = {"mode": "prune", "max_drop": 0.0, "max_spread": 0.0}
+        base = {"median_score": 0.5, "bytes": 1000, "avg_total_tokens": 1000, "negative_control_score": 1.0}
+        cand = {
+            "median_score": 0.9,
+            "bytes": 1500,
+            "avg_total_tokens": 1300,
+            "spread": 0.0,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+            "negative_control_score": 1.0,
+            "paired_validation": bias,
+        }
+        res = autoresearch.decide_ratchet(base, cand, rule)
+        self.assertEqual((res["verdict"], res["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertTrue(res["verbosity_bias"])
+        self.assertIn("verbosity_bias", res["reason"])
+
+        cand_anomaly = {
+            "median_score": 0.9,
+            "bytes": 1000,
+            "avg_total_tokens": 2000,
+            "spread": 0.0,
+            "mode": "sandbox",
+            "has_execution_probe": True,
+            "negative_control_score": 1.0,
+            "paired_validation": anomaly,
+        }
+        res_anomaly = autoresearch.decide_ratchet(base, cand_anomaly, rule)
+        self.assertEqual((res_anomaly["verdict"], res_anomaly["tombstone_tag"]), ("DISCARD", "KEEP_BASE"))
+        self.assertFalse(res_anomaly["verbosity_bias"])
+        self.assertTrue(res_anomaly["significant_bloat"])
+        self.assertIn("significant_bloat", res_anomaly["reason"])
+        self.assertNotIn("verbosity_bias", res_anomaly["reason"])
+        self.assertFalse(res_anomaly["paired_systematic_verbosity_bias"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -20,7 +20,7 @@
 ### `v2.6.0` 新增内容
 
 - **评测盲化词边界审计**（[engine/transcript_audit.py](engine/transcript_audit.py)、[engine/runner.py](engine/runner.py)）：`check_eval_blinding()` 以词边界扫描候选工作区路径、文件名与候选 prompt 中的 `eval/test/judge/experiment/rubric/score/compare/benchmark/candidate/arena`；`allowed_domain_terms` 仅精准豁免显式词或路径（含“修 test runner”类正例），并配正负反例测试。
-- **负对照、成对顺序与冗长偏置门禁**（[engine/autoresearch.py](engine/autoresearch.py)、[engine/runner.py](engine/runner.py)）：`decide_ratchet()` 与消融套件遇到 `negative_control` 回归或显著膨胀（bytes/tokens 达基线 `>=1.25x`）即 `KEEP_BASE`/退化；成对强制 A/B 与 B/A 顺序并归一化均值优势，翻盘判 tie，缺序返回 `NO_ENTRY` 不可晋升；胜方系统性显著更长（bytes/tokens `>=1.25x`）且无客观探针增益时显式标记 `verbosity_bias`。
+- **负对照、成对顺序与冗长偏置门禁**（[engine/autoresearch.py](engine/autoresearch.py)、[engine/runner.py](engine/runner.py)）：`decide_ratchet()` 与消融套件遇到 `negative_control` 回归或显著膨胀（bytes/tokens 达基线 `>=1.25x`）即 `KEEP_BASE`/退化；成对强制 A/B 与 B/A 顺序并归一化均值优势，翻盘判 tie，缺序返回 `NO_ENTRY` 不可晋升；胜方在 `>=2` 个有效成对胜负中系统性显著更长（bytes/tokens 达 `>=1.25x` 的比例严格过半且中位数达标，缺失指标不计入分母）且无客观探针增益时显式标记 `verbosity_bias`；单次异常不触发。
 - **原始轨迹打开归因与掉线闭锁**（[engine/transcript_audit.py](engine/transcript_audit.py)、[engine/autoresearch.py](engine/autoresearch.py)、[engine/harness.py](engine/harness.py)）：按原始轨迹区分真实工具打开的 `opened` 与仅在 prompt 中出现的 `in_prompt_only`；出现 dropout/non-adherence 时先按全量分配重复数计算 `itt_summary`（缺失结果保守记 `0`），再算 per-protocol，掉线可翻转晋升即 `NO_ENTRY` fail closed。
 - **规则执行器审计与 v2.6 因果图**（[engine/retro.py](engine/retro.py)、[graph.json](graph.json)）：`audit_rule_enforcers()` 按故障历史核查 `architecture/type/lint_ci/test/prose_only`；`prose_only` 且 `count>=2` 判 `UPGRADE_REQUIRED`，根因已由架构消除判 `RETIRE_CANDIDATE`。Schema `2.6` 新增 4 个 `INV` 根因、4 个守卫与回归测试，达到 `18/18` 结构覆盖；`SKILL.md` 版本 `2.6.0` 且 `<7000 B`。
 

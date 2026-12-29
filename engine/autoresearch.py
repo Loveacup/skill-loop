@@ -6,6 +6,7 @@ import csv
 import hashlib
 import json
 import math
+import statistics
 from pathlib import Path
 
 from transcript_audit import check_eval_blinding
@@ -13,6 +14,7 @@ from transcript_audit import check_eval_blinding
 VALID_EXEC_MODES = frozenset({"sandbox", "exec", "repo", "tool"})
 SIGNIFICANT_BLOAT_RATIO = 1.25
 VERBOSITY_BIAS_RATIO = SIGNIFICANT_BLOAT_RATIO
+VERBOSITY_BIAS_MIN_SAMPLES = 2
 NEGATIVE_CONTROL_EPSILON = 1e-9
 ORDER_FLIP_EPSILON = 1e-9
 
@@ -209,10 +211,23 @@ def _bloat_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
     if ratio + 1e-12 < SIGNIFICANT_BLOAT_RATIO:
         return None
     probe_gain = _has_objective_probe_gain(baseline, candidate, rule)
-    verbosity_bias = not probe_gain
+    paired = candidate.get("paired_validation")
+    if not isinstance(paired, dict):
+        paired = candidate.get("paired_ab_ba")
+    paired_evidence = (
+        paired.get("verbosity_evidence")
+        if isinstance(paired, dict) and isinstance(paired.get("verbosity_evidence"), dict)
+        else None
+    )
+    if paired_evidence is not None:
+        # Defer to the paired multi-outcome systematic verdict rather than
+        # re-labeling an aggregate ratio from a single anomalous outcome.
+        verbosity_bias = paired.get("verbosity_bias") is True and not probe_gain
+    else:
+        verbosity_bias = not probe_gain
     prefix = "verbosity_bias" if verbosity_bias else "significant_bloat"
-    suffix = "with no objective probe gain" if verbosity_bias else "despite objective probe gain"
-    return {
+    suffix = "with no objective probe gain" if verbosity_bias else "despite objective probe gain or non-systematic paired evidence"
+    out = {
         "verdict": "DISCARD",
         "tombstone_tag": "KEEP_BASE",
         "reason": (
@@ -224,6 +239,9 @@ def _bloat_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
         "bloat_metric": key,
         "bloat_ratio": round(ratio, 4),
     }
+    if paired_evidence is not None:
+        out["paired_systematic_verbosity_bias"] = paired.get("verbosity_bias") is True
+    return out
 
 
 def _paired_validation_gate(candidate: dict, rule: dict) -> dict | None:
@@ -705,6 +723,130 @@ def _arm_probe_gain(winner_arm: object, loser_arm: object) -> bool:
     return False
 
 
+def _arm_outcome_list(arm: object) -> list | None:
+    if not isinstance(arm, dict):
+        return None
+    for key in ("outcomes", "paired_outcomes", "samples", "trials"):
+        value = arm.get(key)
+        if isinstance(value, (list, tuple)) and len(value) > 0:
+            return list(value)
+    return None
+
+
+def _make_verbosity_sample(winner_item: object, loser_item: object, probe_gain: bool = False) -> dict:
+    sample: dict = {
+        "bytes_ratio": None,
+        "tokens_ratio": None,
+        "probe_gain": bool(probe_gain or _arm_probe_gain(winner_item, loser_item)),
+    }
+    w_bytes = _arm_metric(winner_item, ("sys_bytes", "bytes"))
+    l_bytes = _arm_metric(loser_item, ("sys_bytes", "bytes"))
+    if w_bytes is not None and l_bytes is not None and w_bytes > 0 and l_bytes > 0:
+        sample["bytes_ratio"] = w_bytes / l_bytes
+    w_tokens = _arm_metric(winner_item, ("avg_total_tokens", "tokens", "avg_input_tokens", "total_tokens"))
+    l_tokens = _arm_metric(loser_item, ("avg_total_tokens", "tokens", "avg_input_tokens", "total_tokens"))
+    if w_tokens is not None and l_tokens is not None and w_tokens > 0 and l_tokens > 0:
+        sample["tokens_ratio"] = w_tokens / l_tokens
+    return sample
+
+
+def evaluate_verbosity_bias(
+    samples: object,
+    *,
+    ratio_threshold: float = VERBOSITY_BIAS_RATIO,
+    min_samples: int = VERBOSITY_BIAS_MIN_SAMPLES,
+) -> dict:
+    """Systematic verbosity-bias detector over paired win/loss outcomes.
+
+    Denominator per metric is the count of valid paired outcomes carrying both
+    winner and loser measurements (missing/unmeasured outcomes are excluded).
+    A metric is systematically bloated only when at least ``min_samples`` (2)
+    valid paired outcomes exist, strictly more than half of them reach the
+    threshold ratio (>=1.25x), and the median ratio also reaches it. A single
+    anomaly can therefore never trigger the conclusion.
+    """
+    threshold = _parse_finite(ratio_threshold)
+    if threshold is None or threshold <= 0:
+        threshold = VERBOSITY_BIAS_RATIO
+    try:
+        min_n = max(2, int(min_samples))
+    except (TypeError, ValueError, OverflowError):
+        min_n = VERBOSITY_BIAS_MIN_SAMPLES
+    bytes_ratios: list[float] = []
+    token_ratios: list[float] = []
+    probe_gain = False
+    raw_samples = samples if isinstance(samples, (list, tuple)) else []
+    for item in raw_samples:
+        if not isinstance(item, dict):
+            continue
+        if item.get("probe_gain") is True:
+            probe_gain = True
+        if "bytes_ratio" in item:
+            b_ratio = _parse_finite(item.get("bytes_ratio"))
+        else:
+            wb = _parse_finite(item.get("winner_bytes"))
+            lb = _parse_finite(item.get("loser_bytes"))
+            b_ratio = wb / lb if wb is not None and lb is not None and wb > 0 and lb > 0 else None
+        if b_ratio is not None and b_ratio > 0:
+            bytes_ratios.append(b_ratio)
+        if "tokens_ratio" in item:
+            t_ratio = _parse_finite(item.get("tokens_ratio"))
+        else:
+            wt = _parse_finite(item.get("winner_tokens"))
+            lt = _parse_finite(item.get("loser_tokens"))
+            t_ratio = wt / lt if wt is not None and lt is not None and wt > 0 and lt > 0 else None
+        if t_ratio is not None and t_ratio > 0:
+            token_ratios.append(t_ratio)
+
+    def _metric_summary(ratios: list[float]) -> dict:
+        n = len(ratios)
+        high = sum(1 for r in ratios if r + 1e-12 >= threshold)
+        median_ratio = statistics.median(ratios) if ratios else None
+        systematic = (
+            n >= min_n
+            and high > n / 2.0
+            and median_ratio is not None
+            and median_ratio + 1e-12 >= threshold
+        )
+        return {
+            "denominator": n,
+            "high_count": high,
+            "high_fraction": round(high / n, 4) if n else 0.0,
+            "median_ratio": round(median_ratio, 4) if median_ratio is not None else None,
+            "ratios": [round(r, 4) for r in ratios],
+            "systematic": systematic,
+        }
+
+    bytes_summary = _metric_summary(bytes_ratios)
+    tokens_summary = _metric_summary(token_ratios)
+    systematic_bloat = bool(bytes_summary["systematic"] or tokens_summary["systematic"])
+    return {
+        "verbosity_bias": systematic_bloat and not probe_gain,
+        "significant_bloat": systematic_bloat,
+        "probe_gain": probe_gain,
+        "threshold": threshold,
+        "min_samples": min_n,
+        "denominator": {
+            "bytes": bytes_summary["denominator"],
+            "tokens": tokens_summary["denominator"],
+        },
+        "high_counts": {
+            "bytes": bytes_summary["high_count"],
+            "tokens": tokens_summary["high_count"],
+        },
+        "median_ratios": {
+            "bytes": bytes_summary["median_ratio"],
+            "tokens": tokens_summary["median_ratio"],
+        },
+        "bytes": bytes_summary,
+        "tokens": tokens_summary,
+        "rule": (
+            f"at least {min_n} valid paired outcomes; ratio >= {threshold:.2f} in "
+            "strict majority and median >= threshold; no objective probe gain"
+        ),
+    }
+
+
 def evaluate_paired_ab_ba(
     forward: object = None,
     reverse: object = None,
@@ -812,31 +954,29 @@ def evaluate_paired_ab_ba(
         )
         return result
 
-    # Winner length/probe bias check across both order payloads.
+    # Winner length/probe bias check across both order payloads and any
+    # per-outcome samples. Systematic conclusion requires majority + median;
+    # one anomalous outcome cannot trigger verbosity_bias.
     winner_key, loser_key = ("B", "A") if winner == "B" else ("A", "B")
-    bytes_ratios: list[float] = []
-    token_ratios: list[float] = []
-    probe_gain = False
+    samples: list[dict] = []
     for order_payload in (forward, reverse):
         w_arm = order_payload.get(winner_key)
         l_arm = order_payload.get(loser_key)
-        w_bytes = _arm_metric(w_arm, ("sys_bytes", "bytes"))
-        l_bytes = _arm_metric(l_arm, ("sys_bytes", "bytes"))
-        if w_bytes is not None and l_bytes is not None and w_bytes > 0 and l_bytes > 0:
-            bytes_ratios.append(w_bytes / l_bytes)
-        w_tokens = _arm_metric(w_arm, ("avg_total_tokens", "tokens", "avg_input_tokens", "total_tokens"))
-        l_tokens = _arm_metric(l_arm, ("avg_total_tokens", "tokens", "avg_input_tokens", "total_tokens"))
-        if w_tokens is not None and l_tokens is not None and w_tokens > 0 and l_tokens > 0:
-            token_ratios.append(w_tokens / l_tokens)
-        if _arm_probe_gain(w_arm, l_arm):
-            probe_gain = True
+        order_probe = _arm_probe_gain(w_arm, l_arm)
+        w_outcomes = _arm_outcome_list(w_arm)
+        l_outcomes = _arm_outcome_list(l_arm)
+        if w_outcomes is not None and l_outcomes is not None:
+            for w_item, l_item in zip(w_outcomes, l_outcomes):
+                samples.append(_make_verbosity_sample(w_item, l_item, order_probe))
+        else:
+            samples.append(_make_verbosity_sample(w_arm, l_arm, order_probe))
+    evidence = evaluate_verbosity_bias(samples)
+    bytes_ratios = evidence["bytes"]["ratios"]
+    token_ratios = evidence["tokens"]["ratios"]
     max_bytes_ratio = max(bytes_ratios) if bytes_ratios else 1.0
     max_token_ratio = max(token_ratios) if token_ratios else 1.0
-    significant_bloat = (
-        max_bytes_ratio + 1e-12 >= SIGNIFICANT_BLOAT_RATIO
-        or max_token_ratio + 1e-12 >= SIGNIFICANT_BLOAT_RATIO
-    )
-    verbosity_bias = significant_bloat and not probe_gain
+    significant_bloat = bool(evidence["significant_bloat"])
+    verbosity_bias = bool(evidence["verbosity_bias"])
     result.update(
         {
             "winner": winner,
@@ -846,6 +986,9 @@ def evaluate_paired_ab_ba(
             "verbosity_bias": verbosity_bias,
             "bytes_ratio": round(max_bytes_ratio, 4),
             "tokens_ratio": round(max_token_ratio, 4),
+            "bytes_ratio_median": evidence["median_ratios"]["bytes"],
+            "tokens_ratio_median": evidence["median_ratios"]["tokens"],
+            "verbosity_evidence": evidence,
             "reason": (
                 f"paired A/B B/A normalized delta {normalized_delta:.4f} confirms {winner}"
             ),
@@ -853,9 +996,13 @@ def evaluate_paired_ab_ba(
     )
     if verbosity_bias:
         result["status"] = "VERBOSITY_BIAS" if winner == "B" else status
+        ev_b = evidence["bytes"]
+        ev_t = evidence["tokens"]
         result["reason"] = (
-            f"verbosity_bias: winner {winner} ratio bytes={max_bytes_ratio:.3f} "
-            f"tokens={max_token_ratio:.3f} >= {SIGNIFICANT_BLOAT_RATIO:.2f} with no objective probe gain"
+            f"verbosity_bias: systematic longer winner {winner}; "
+            f"bytes median={evidence['median_ratios']['bytes']} high={ev_b['high_count']}/{ev_b['denominator']}, "
+            f"tokens median={evidence['median_ratios']['tokens']} high={ev_t['high_count']}/{ev_t['denominator']} "
+            f">= {SIGNIFICANT_BLOAT_RATIO:.2f} with no objective probe gain"
         )
     return result
 
