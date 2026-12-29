@@ -3865,8 +3865,9 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertEqual(verdict_base["tombstone_tag"], "KEEP_BASE")
         self.assertIn("negative_control", verdict_base["reason"])
 
-        # Without the protocol requirement, legacy partial/missing behavior is
-        # unchanged (baseline declared all 1, candidate has one complete cell).
+        # Without an explicit protocol requirement, any real negative-control
+        # signal still makes the requirement effective: a missing BA cell or
+        # one missing trial must fail closed instead of averaging leftovers.
         counter_legacy = {"n": 0}
 
         def legacy_missing(_t):
@@ -3878,7 +3879,328 @@ class TestSkillLoopEngine(unittest.TestCase):
             require_nc=False,
             probes_fn=legacy_missing,
         )
-        self.assertEqual(out_legacy["verdicts"]["S"]["ratchet"]["verdict"], "KEEP")
+        legacy_verdict = out_legacy["verdicts"]["S"]["ratchet"]
+        self.assertEqual(legacy_verdict["verdict"], "DISCARD")
+        self.assertEqual(legacy_verdict["tombstone_tag"], "KEEP_BASE")
+        self.assertIn("negative_control", legacy_verdict["reason"])
+        legacy_b_ba = [
+            r for r in out_legacy["results"]
+            if r["cond"] == "B" and r["order"] == "BA"
+        ][0]
+        self.assertFalse(legacy_b_ba["negative_control_complete"])
+        self.assertEqual(legacy_b_ba["negative_control_valid_trials"], 0)
+
+    def test_v261_effective_negative_control_signals_and_complete_sequence(self):
+        def run_case(*, require_nc: bool, probes_fn):
+            calls = []
+
+            def trial(**kw):
+                calls.append(kw["system_prompt"])
+                return {
+                    "final_text": kw["system_prompt"],
+                    "opened_files": [],
+                    "usage": {"input": 1, "totalTokens": 10},
+                }
+
+            def judge_score(answer: str) -> dict:
+                yes = answer == "B"
+                return {
+                    "judge": "stub",
+                    "pass_rate": 1 if yes else 0,
+                    "usage": {},
+                    "per_criterion": {"x": {"verdict": "YES" if yes else "NO"}},
+                }
+
+            sc = {
+                "id": "S",
+                "context": "do",
+                "criteria": [{"id": "x"}],
+                "prompt": "do",
+                "mode": "sandbox",
+                "conditions": {"A": "A", "B": "B"},
+            }
+            protocol = {"replicates_per_cell": 3}
+            if require_nc:
+                protocol["require_negative_control"] = True
+            with tempfile.TemporaryDirectory() as td, \
+                 patch.object(harness, "run_pi_trial", side_effect=trial), \
+                 patch.object(harness, "get_allowed_models", return_value={"model/primary-a"}), \
+                 patch.object(
+                     decision_judge,
+                     "score_with_group_decision",
+                     side_effect=lambda state, criteria: judge_score(state["candidate_answer"]),
+                 ), \
+                 patch.object(
+                     decision_judge,
+                     "score_with_cross_llm_atomic",
+                     side_effect=lambda **kw: judge_score(kw["answer_text"]),
+                 ):
+                out = runner.run_ablation_suite(
+                    [sc],
+                    protocol,
+                    Path(td),
+                    primary_model="model/primary-a",
+                    max_workers=1,
+                    hard_probes_fn=probes_fn,
+                )
+            return out, "".join(calls)
+
+        # Internal placeholder vs real signal distinction.
+        placeholder = {
+            "negative_control_score": None,
+            "negative_control_failed": False,
+            "negative_control_signal": False,
+            "negative_control_trials": 3,
+            "negative_control_valid_trials": 0,
+            "negative_control_complete": False,
+        }
+        self.assertFalse(runner._has_real_negative_control_signal(placeholder))
+        self.assertTrue(runner._has_real_negative_control_signal({"negative_control_score": 0}))
+        self.assertTrue(runner._has_real_negative_control_signal({"negative_control_trials": 3}))
+        self.assertTrue(runner._has_real_negative_control_signal({"negative_control_trials": [0, 1, 0]}))
+        self.assertTrue(runner._has_real_negative_control_signal({"negative_control_failed": True}))
+
+        # Complete evidence without explicit requirement: signals still make
+        # the requirement effective, pass because the whole sequence is valid.
+        out_complete, _ = run_case(
+            require_nc=False,
+            probes_fn=lambda _t: {"negative_control_score": 1},
+        )
+        self.assertEqual(out_complete["verdicts"]["S"]["ratchet"]["verdict"], "KEEP")
+        self.assertTrue(
+            all(
+                c["negative_control_complete"] and c["negative_control_signal"]
+                for c in out_complete["results"]
+            )
+        )
+
+        # Completely no requirement and no signal: normal control stays KEEP.
+        out_plain, _ = run_case(require_nc=False, probes_fn=lambda _t: {})
+        self.assertEqual(out_plain["verdicts"]["S"]["ratchet"]["verdict"], "KEEP")
+        self.assertTrue(all(not c["negative_control_signal"] for c in out_plain["results"]))
+
+        # No explicit requirement, A all 1, B missing the 7th trial only.
+        counter_seventh = {"n": 0}
+
+        def missing_seventh(_t):
+            idx = counter_seventh["n"]
+            counter_seventh["n"] += 1
+            return {} if idx == 6 else {"negative_control_score": 1}
+
+        out_seventh, _ = run_case(require_nc=False, probes_fn=missing_seventh)
+        verdict_seventh = out_seventh["verdicts"]["S"]["ratchet"]
+        self.assertEqual(verdict_seventh["verdict"], "DISCARD")
+        self.assertEqual(verdict_seventh["tombstone_tag"], "KEEP_BASE")
+        self.assertIn("negative_control", verdict_seventh["reason"])
+
+        # Per-position missing: each of the 12 positions individually missing
+        # must mark that cell's sequence incomplete and DISCARD.
+        for missing_idx in range(12):
+            counter_pos = {"n": 0}
+
+            def missing_position(_t, missing_idx=missing_idx, counter_pos=counter_pos):
+                idx = counter_pos["n"]
+                counter_pos["n"] += 1
+                return {} if idx == missing_idx else {"negative_control_score": 1}
+
+            out_pos, _ = run_case(require_nc=False, probes_fn=missing_position)
+            verdict_pos = out_pos["verdicts"]["S"]["ratchet"]
+            self.assertEqual(
+                (verdict_pos["verdict"], verdict_pos["tombstone_tag"]),
+                ("DISCARD", "KEEP_BASE"),
+                missing_idx,
+            )
+            self.assertIn("negative_control", verdict_pos["reason"], missing_idx)
+            incomplete = [c for c in out_pos["results"] if not c["negative_control_complete"]]
+            self.assertEqual(len(incomplete), 1, missing_idx)
+            self.assertEqual(incomplete[0]["negative_control_valid_trials"], 2, missing_idx)
+
+        # Only candidate has scores (including score 0 as a real signal); the
+        # baseline arm is incomplete and must not be defaulted/averaged away.
+        for score in (1, 0):
+            counter_cand = {"n": 0}
+
+            def candidate_only(_t, score=score, counter_cand=counter_cand):
+                idx = counter_cand["n"]
+                counter_cand["n"] += 1
+                return (
+                    {"negative_control_score": score}
+                    if 3 <= idx <= 8
+                    else {}
+                )
+
+            out_cand_only, _ = run_case(require_nc=False, probes_fn=candidate_only)
+            verdict_cand_only = out_cand_only["verdicts"]["S"]["ratchet"]
+            self.assertEqual(verdict_cand_only["verdict"], "DISCARD")
+            self.assertEqual(verdict_cand_only["tombstone_tag"], "KEEP_BASE")
+            self.assertIn("baseline", verdict_cand_only["reason"])
+
+        # Complete zero scores are a real signal (0 is non-empty) and, because
+        # the full sequence is present, do not by themselves cause a discard.
+        out_zero_complete, _ = run_case(
+            require_nc=False,
+            probes_fn=lambda _t: {"negative_control_score": 0},
+        )
+        self.assertEqual(out_zero_complete["verdicts"]["S"]["ratchet"]["verdict"], "KEEP")
+
+        # Failure signal alone triggers the effective requirement and DISCARD,
+        # even without an explicit protocol flag or other scores.
+        for probes in (
+            {"negative_control_failed": True},
+            {"negative_control_failed": True, "negative_control_score": 1},
+        ):
+            counter_fail = {"n": 0}
+
+            def failure_signal(_t, probes=probes, counter_fail=counter_fail):
+                idx = counter_fail["n"]
+                counter_fail["n"] += 1
+                return probes if idx == 6 else {}
+
+            out_failed, _ = run_case(require_nc=False, probes_fn=failure_signal)
+            verdict_failed = out_failed["verdicts"]["S"]["ratchet"]
+            self.assertEqual(verdict_failed["verdict"], "DISCARD")
+            self.assertEqual(verdict_failed["tombstone_tag"], "KEEP_BASE")
+            self.assertIn("negative_control", verdict_failed["reason"])
+
+    def test_v261_fixture_validation_rejects_symlinks_and_root_escape(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+
+            # Normal fixture including a dotted directory is accepted.
+            normal = base / "normal"
+            (normal / ".cache").mkdir(parents=True)
+            (normal / ".cache" / "ok.md").write_text("x", encoding="utf-8")
+            (normal / "docs").mkdir()
+            (normal / "docs" / "note.md").write_text("ok", encoding="utf-8")
+            entries = harness.validate_fixture_tree(normal)
+            rels = [rel for rel, _name in entries]
+            self.assertIn(".cache", rels)
+            self.assertIn(".cache/ok.md", rels)
+            self.assertIn("docs", rels)
+            self.assertIn("docs/note.md", rels)
+            paths, names = runner._blinding_fixture_inputs(normal)
+            self.assertIn(".cache/ok.md", paths)
+            self.assertIn("ok.md", names)
+
+            # Root itself as a symlink is rejected before resolve loses the link.
+            root_target = base / "root_target"
+            root_target.mkdir()
+            (root_target / "inside.md").write_text("inside", encoding="utf-8")
+            root_link = base / "root_link"
+            os.symlink(root_target, root_link, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                harness.validate_fixture_tree(root_link)
+            with self.assertRaises(ValueError):
+                runner._blinding_fixture_inputs(root_link)
+
+            # File symlink: internal, external, and dangling all reject.
+            outside_dir = base / "other"
+            (outside_dir / "benchmark").mkdir(parents=True)
+            (outside_dir / "benchmark" / "answer.md").write_text("sample", encoding="utf-8")
+            for label, target in (
+                ("internal", Path("docs") / "note.md"),
+                ("external", outside_dir / "benchmark" / "answer.md"),
+                ("dangling", Path("missing.txt")),
+            ):
+                fixture = base / f"file_link_{label}"
+                (fixture / "docs").mkdir(parents=True)
+                (fixture / "docs" / "note.md").write_text("ok", encoding="utf-8")
+                os.symlink(target, fixture / "link.md")
+                with self.assertRaises(ValueError, msg=label):
+                    harness.validate_fixture_tree(fixture)
+
+            # Dotted directory symlink to a sibling external fixture (the
+            # independent-review counterexample shape) rejects before any
+            # copy, blinding pass, or model call.
+            escaped = base / "escaped"
+            (escaped / "input" / ".cache").mkdir(parents=True)
+            (escaped / "input" / ".cache" / "ok.md").write_text("x", encoding="utf-8")
+            (escaped / "other" / "benchmark").mkdir(parents=True)
+            (escaped / "other" / "benchmark" / "answer.md").write_text("sample", encoding="utf-8")
+            os.symlink(Path("..") / ".." / "other", escaped / "input" / ".cache" / "docs", target_is_directory=True)
+            fixture = escaped / "input"
+            with self.assertRaises(ValueError):
+                harness.validate_fixture_tree(fixture)
+            with self.assertRaises(ValueError):
+                runner._check_eval_blinding_or_raise(
+                    {"id": "S", "prompt": "Read the document."},
+                    "read it",
+                    fixture_dir=fixture,
+                    allowed_domain_terms=None,
+                )
+            sub_calls = {"n": 0}
+
+            def forbidden_subprocess(*args, **kwargs):
+                sub_calls["n"] += 1
+                raise AssertionError("subprocess must not run on rejected fixture")
+
+            with patch.object(harness.shutil, "copytree", side_effect=AssertionError("copytree must not run")), \
+                 patch.object(harness, "get_allowed_models", return_value={"model/primary-a"}):
+                with self.assertRaises(ValueError):
+                    harness.run_pi_trial(
+                        model="model/primary-a",
+                        system_prompt="read it",
+                        user_prompt="Read the document.",
+                        mode="sandbox",
+                        fixture_dir=fixture,
+                        subprocess_runner=forbidden_subprocess,
+                    )
+            self.assertEqual(sub_calls["n"], 0)
+
+            # Direct run_ablation_cell precheck rejects with zero replicates.
+            reps_calls = {"n": 0}
+
+            def fake_reps(**kw):
+                reps_calls["n"] += 1
+                raise AssertionError("replicates must not run")
+
+            with self.assertRaises(ValueError):
+                runner.run_ablation_cell(
+                    {
+                        "id": "S",
+                        "prompt": "Read the document.",
+                        "context": "c",
+                        "criteria": [{"id": "x"}],
+                    },
+                    "A",
+                    "read it",
+                    model="model/primary-a",
+                    fixture_dir=fixture,
+                    replicates_runner=fake_reps,
+                )
+            self.assertEqual(reps_calls["n"], 0)
+
+            # Traversal errors (os.walk onerror) reject fail-closed.
+            def failing_walk(_root, **kwargs):
+                onerror = kwargs.get("onerror")
+                if onerror is not None:
+                    onerror(OSError("permission denied"))
+                return iter(())
+
+            with patch.object(harness.os, "walk", side_effect=failing_walk):
+                with self.assertRaises(ValueError):
+                    harness.validate_fixture_tree(normal)
+
+            # Normal fixture succeeds through real run_pi_trial with a fake
+            # subprocess (no model call) and delivers the dotted file.
+            seen = {}
+
+            def normal_subprocess(cmd, cwd, **kwargs):
+                seen["cwd"] = Path(cwd)
+                seen["has_ok"] = (Path(cwd) / ".cache" / "ok.md").is_file()
+                return _FakeProc("")
+
+            with patch.object(harness, "get_allowed_models", return_value={"model/primary-a"}):
+                result = harness.run_pi_trial(
+                    model="model/primary-a",
+                    system_prompt="read it",
+                    user_prompt="Read the document.",
+                    mode="sandbox",
+                    fixture_dir=normal,
+                    subprocess_runner=normal_subprocess,
+                )
+            self.assertTrue(seen.get("has_ok"))
+            self.assertEqual(result["mode"], "sandbox")
 
     def test_v261_blinding_runs_separately_and_blocks_dotted_fixture_leak(self):
         fake_doc = "---\nname: demo\ndescription: demo\n---\n"

@@ -298,20 +298,159 @@ def score_trial_dual(
     }
 
 
+def _raw_negative_control_score_present(raw) -> bool:
+    if raw is None:
+        return False
+    if isinstance(raw, bool):
+        return raw is True
+    if isinstance(raw, str):
+        return bool(raw.strip())
+    if isinstance(raw, (list, tuple, set, frozenset, dict)):
+        return bool(raw)
+    return True
+
+
+def _negative_control_score_value(container: dict) -> float | None:
+    if not isinstance(container, dict):
+        return None
+    for key in ("negative_control_score", "negative_control"):
+        if key not in container:
+            continue
+        raw = container.get(key)
+        if isinstance(raw, dict):
+            for sub in ("median_score", "mean_score", "score", "pass_rate"):
+                val = autoresearch._parse_finite(raw.get(sub))
+                if val is not None:
+                    return val
+        else:
+            val = autoresearch._parse_finite(raw)
+            if val is not None:
+                return val
+    return None
+
+
+def _has_real_negative_control_signal(container) -> bool:
+    """Distinguish real negative-control evidence from empty internal placeholders."""
+    if not isinstance(container, dict):
+        return False
+    for key in ("negative_control_score", "negative_control"):
+        if key in container and _raw_negative_control_score_present(container.get(key)):
+            return True
+    if (
+        container.get("negative_control_failed") is True
+        or container.get("negative_control_regression") is True
+    ):
+        return True
+    if container.get("negative_control_missing_evidence") is True:
+        return True
+    if container.get("negative_control_complete") is True:
+        return True
+    if container.get("negative_control_required") is True:
+        return True
+    raw_valid = container.get("negative_control_valid_trials")
+    if (
+        isinstance(raw_valid, (int, float))
+        and not isinstance(raw_valid, bool)
+        and raw_valid > 0
+    ):
+        return True
+    raw_trials = container.get("negative_control_trials")
+    if isinstance(raw_trials, (list, tuple, set, frozenset, dict)) and len(raw_trials) > 0:
+        return True
+    if (
+        isinstance(raw_trials, (int, float))
+        and not isinstance(raw_trials, bool)
+        and raw_trials > 0
+    ):
+        if container.get("negative_control_signal") is False:
+            pass
+        else:
+            placeholder = (
+                container.get("negative_control_score") is None
+                and container.get("negative_control") is None
+                and container.get("negative_control_failed") is not True
+                and isinstance(raw_valid, (int, float))
+                and not isinstance(raw_valid, bool)
+                and raw_valid == 0
+                and container.get("negative_control_complete") is False
+            )
+            if not placeholder:
+                return True
+    for nested_key in ("trials", "trial_results"):
+        nested = container.get(nested_key)
+        if isinstance(nested, (list, tuple)):
+            for item in nested:
+                if _has_real_negative_control_signal(item):
+                    return True
+                if isinstance(item, dict):
+                    for sub_key in ("scored", "probes"):
+                        if _has_real_negative_control_signal(item.get(sub_key)):
+                            return True
+    return False
+
+
+def _negative_control_cell_complete(cell: dict | None, expected_n: int) -> bool:
+    if not isinstance(cell, dict):
+        return False
+    if cell.get("negative_control_failed") is True or cell.get("negative_control_regression") is True:
+        return False
+    if cell.get("negative_control_missing_evidence") is True:
+        return False
+    if "negative_control_complete" in cell and cell.get("negative_control_complete") is not True:
+        return False
+    if _negative_control_score_value(cell) is None:
+        return False
+    has_sequence_meta = any(
+        key in cell
+        for key in (
+            "negative_control_complete",
+            "negative_control_trials",
+            "negative_control_valid_trials",
+        )
+    )
+    if not has_sequence_meta:
+        # Legacy/synthetic cell with only an aggregate score and no sequence metadata.
+        return True
+    raw_trials = cell.get("negative_control_trials")
+    raw_valid = cell.get("negative_control_valid_trials")
+    if isinstance(raw_trials, (list, tuple)):
+        if len(raw_trials) != expected_n:
+            return False
+        for item in raw_trials:
+            if isinstance(item, dict):
+                if item.get("negative_control_failed") is True:
+                    return False
+                if _negative_control_score_value(item) is None:
+                    return False
+            elif autoresearch._parse_finite(item) is None:
+                return False
+        if raw_valid is not None:
+            if isinstance(raw_valid, bool) or not isinstance(raw_valid, (int, float)):
+                return False
+            if int(raw_valid) != expected_n:
+                return False
+        return True
+    if raw_trials is not None:
+        if isinstance(raw_trials, bool) or not isinstance(raw_trials, (int, float)):
+            return False
+        if int(raw_trials) != expected_n:
+            return False
+    if raw_valid is not None:
+        if isinstance(raw_valid, bool) or not isinstance(raw_valid, (int, float)):
+            return False
+        if int(raw_valid) != expected_n:
+            return False
+    if raw_trials is None or raw_valid is None:
+        return cell.get("negative_control_complete") is True
+    return True
+
+
 def _blinding_fixture_inputs(fixture_dir: Path | None) -> tuple[list[str], list[str]]:
-    blinding_paths: list[str] = []
-    blinding_names: list[str] = []
-    if fixture_dir is not None:
-        fixture_root = Path(fixture_dir)
-        if fixture_root.is_dir():
-            for fp in sorted(fixture_root.rglob("*")):
-                rel = fp.relative_to(fixture_root).as_posix()
-                # Include every delivered path: files and dirs (including empty
-                # and dotted directories) are copied into the trial sandbox, so
-                # hidden leakage such as .cache/benchmark/answer.md must be
-                # checked before any trial starts.
-                blinding_paths.append(rel)
-                blinding_names.append(fp.name)
+    # Unified fail-closed precheck: reject root/descendant symlinks (including
+    # dangling/internal links) and any root escape before collecting paths.
+    entries = harness.validate_fixture_tree(fixture_dir)
+    blinding_paths = [rel for rel, _name in entries]
+    blinding_names = [name for _rel, name in entries]
     return blinding_paths, blinding_names
 
 
@@ -419,16 +558,36 @@ def run_ablation_cell(
     nc_values: list[float] = []
     probe_gain = False
     negative_control_failed = False
+    negative_control_signal = False
     for trial in agg["trials"]:
         scored = trial.get("scored") or {}
         sources = (trial, scored, trial.get("probes"), scored.get("probes"))
         for source in sources:
-            if isinstance(source, dict) and source.get("negative_control_failed") is True:
+            if not isinstance(source, dict):
+                continue
+            if source.get("negative_control_failed") is True:
                 negative_control_failed = True
+                negative_control_signal = True
                 break
+            if source.get("negative_control_regression") is True:
+                negative_control_signal = True
         for source in sources:
             if not isinstance(source, dict):
                 continue
+            for score_key in ("negative_control_score", "negative_control"):
+                if score_key in source and _raw_negative_control_score_present(source.get(score_key)):
+                    negative_control_signal = True
+            raw_trials = source.get("negative_control_trials")
+            if isinstance(raw_trials, (list, tuple, set, frozenset, dict)) and raw_trials:
+                negative_control_signal = True
+            elif (
+                isinstance(raw_trials, (int, float))
+                and not isinstance(raw_trials, bool)
+                and raw_trials > 0
+            ):
+                negative_control_signal = True
+            if source.get("negative_control_missing_evidence") is True:
+                negative_control_signal = True
             raw_nc = source.get("negative_control_score")
             if raw_nc is None:
                 raw_nc = source.get("negative_control")
@@ -463,6 +622,8 @@ def run_ablation_cell(
     if not nc_values:
         scenario_nc = scenario.get("negative_control_score")
         if scenario_nc is not None:
+            if _raw_negative_control_score_present(scenario_nc):
+                negative_control_signal = True
             nc_val = autoresearch._parse_finite(scenario_nc)
             if nc_val is not None:
                 nc_values.append(nc_val)
@@ -500,6 +661,7 @@ def run_ablation_cell(
             round(statistics.median(nc_values), 4) if nc_values else None
         ),
         "negative_control_failed": negative_control_failed,
+        "negative_control_signal": negative_control_signal,
         "negative_control_trials": nc_trial_count,
         "negative_control_valid_trials": nc_valid_count,
         "negative_control_complete": negative_control_complete,
@@ -676,7 +838,7 @@ def run_ablation_suite(
             cand_bytes = int(round(_avg_field(cand_cells, "sys_bytes", 0) or 0))
             base_tokens = _avg_field(base_cells, "avg_total_tokens")
             cand_tokens = _avg_field(cand_cells, "avg_total_tokens")
-            require_nc = bool(
+            explicit_require_nc = bool(
                 protocol.get("require_negative_control") is True
                 or protocol.get("negative_control_required") is True
                 or base_rule.get("require_negative_control") is True
@@ -684,23 +846,19 @@ def run_ablation_suite(
                 or sc.get("require_negative_control") is True
                 or sc.get("negative_control_required") is True
             )
+            # Any real negative-control signal on either arm/order/trial makes
+            # the requirement effective; empty internal placeholders do not.
+            effective_require_nc = bool(
+                explicit_require_nc
+                or any(
+                    _has_real_negative_control_signal(cell)
+                    for cell in base_cells + cand_cells
+                )
+            )
+            expected_nc_trials = max(0, int(protocol.get("replicates_per_cell", 3)))
 
             def _complete_nc_cell(cell: dict | None) -> bool:
-                if not isinstance(cell, dict):
-                    return False
-                if cell.get("negative_control_failed") is True:
-                    return False
-                if cell.get("negative_control_complete") is False:
-                    return False
-                valid_trials = cell.get("negative_control_valid_trials")
-                total_trials = cell.get("negative_control_trials")
-                if valid_trials is not None and total_trials is not None:
-                    try:
-                        if int(valid_trials) != int(total_trials):
-                            return False
-                    except (TypeError, ValueError):
-                        return False
-                return autoresearch._parse_finite(cell.get("negative_control_score")) is not None
+                return _negative_control_cell_complete(cell, expected_nc_trials)
 
             base_nc_complete = bool(
                 a_ab is not None
@@ -712,9 +870,10 @@ def run_ablation_suite(
                 and b_ba is not None
                 and all(_complete_nc_cell(cell) for cell in cand_cells)
             )
-            if require_nc:
-                # Required negative control: validate valid complete evidence
-                # across both arms and both orders before any aggregation.
+            if effective_require_nc:
+                # Effective requirement: validate complete per-trial evidence
+                # across both arms and both orders before any aggregation. A
+                # sparse sequence is never averaged from remaining scores.
                 base_nc = (
                     _avg_field(base_cells, "negative_control_score")
                     if base_nc_complete
@@ -736,7 +895,7 @@ def run_ablation_suite(
                 base_payload["negative_control_score"] = base_nc
             if any(cell.get("negative_control_failed") is True for cell in base_cells):
                 base_payload["negative_control_failed"] = True
-            if require_nc:
+            if effective_require_nc:
                 base_payload["negative_control_required"] = True
                 base_payload["negative_control_evidence_complete"] = base_nc_complete
                 if not base_nc_complete:
@@ -786,7 +945,7 @@ def run_ablation_suite(
                     bool(cell.get("objective_probe_gain")) for cell in cand_cells
                 ),
             }
-            if require_nc:
+            if effective_require_nc:
                 cand_payload["negative_control_required"] = True
                 cand_payload["negative_control_evidence_complete"] = cand_nc_complete
                 if not cand_nc_complete:

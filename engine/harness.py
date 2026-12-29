@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
 import shutil
+import stat
 import statistics
 import subprocess
 import tempfile
@@ -135,6 +136,77 @@ def _build_pi_cmd(
     return cmd
 
 
+
+def validate_fixture_tree(fixture_dir: Path | None) -> list[tuple[str, str]]:
+    """Fail-closed static validation of an untrusted fixture tree.
+
+    Rejects the root itself and every descendant symlink (dangling, internal,
+    or escaping) before resolving it, verifies every resolved entry stays under
+    the resolved root, and turns traversal errors into hard rejections. Returns
+    sorted ``(relative_path, name)`` pairs for every delivered directory/file.
+    """
+    if fixture_dir is None:
+        return []
+    raw_root = Path(fixture_dir)
+    try:
+        # The root link check must happen before any resolve(), otherwise a
+        # root symlink silently collapses into its target and loses the link.
+        if os.path.islink(raw_root):
+            raise ValueError(f"fixture root symlink rejected: {raw_root}")
+        root_stat = os.lstat(raw_root)
+    except ValueError:
+        raise
+    except OSError as exc:
+        raise ValueError(
+            f"fixture root missing or unreadable: {raw_root}: {exc}"
+        ) from exc
+    if not stat.S_ISDIR(root_stat.st_mode):
+        raise ValueError(f"fixture root is not a directory: {raw_root}")
+    try:
+        root_resolved = raw_root.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ValueError(f"fixture root resolution failed: {raw_root}: {exc}") from exc
+
+    entries: list[tuple[str, str]] = []
+
+    def _raise_walk_error(exc: OSError) -> None:
+        raise exc
+
+    try:
+        for dirpath, dirnames, filenames in os.walk(
+            raw_root,
+            topdown=True,
+            followlinks=False,
+            onerror=_raise_walk_error,
+        ):
+            for name in list(dirnames) + list(filenames):
+                full = Path(dirpath) / name
+                # Check the link entry before resolve so dangling, internal,
+                # and external symlinks are never collapsed into a safe path.
+                if os.path.islink(full):
+                    rel = full.relative_to(raw_root).as_posix()
+                    raise ValueError(f"fixture symlink rejected: {rel}")
+                try:
+                    resolved = full.resolve(strict=True)
+                except (OSError, RuntimeError) as exc:
+                    rel = full.relative_to(raw_root).as_posix()
+                    raise ValueError(
+                        f"fixture entry resolution failed: {rel}: {exc}"
+                    ) from exc
+                try:
+                    resolved.relative_to(root_resolved)
+                except ValueError as exc:
+                    rel = full.relative_to(raw_root).as_posix()
+                    raise ValueError(f"fixture entry escapes root: {rel}") from exc
+                entries.append((full.relative_to(raw_root).as_posix(), name))
+    except ValueError:
+        raise
+    except OSError as exc:
+        raise ValueError(f"fixture traversal failed: {raw_root}: {exc}") from exc
+    entries.sort()
+    return entries
+
+
 def _collect_doc_files(root: Path, suffixes: frozenset[str] | None = None) -> list[str]:
     active_suffixes = suffixes if suffixes is not None else get_doc_suffixes()
     files: list[str] = []
@@ -160,6 +232,12 @@ def run_pi_trial(
     doc_suffixes: object = None,
     subprocess_runner=subprocess.run,
 ) -> dict:
+    if mode == "sandbox" and fixture_dir is None:
+        raise ValueError("fixture_dir is required in sandbox mode")
+    if mode == "sandbox":
+        # Validate before building/copying/launching: a static symlink or
+        # escaping entry must reject with zero external bytes and zero calls.
+        validate_fixture_tree(fixture_dir)
     cmd = _build_pi_cmd(
         model=model,
         system_prompt=system_prompt,
@@ -170,8 +248,6 @@ def run_pi_trial(
         thinking_low_models=thinking_low_models,
         pi_extension=pi_extension,
     )
-    if mode == "sandbox" and fixture_dir is None:
-        raise ValueError("fixture_dir is required in sandbox mode")
 
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="skill-loop-run-") as td:
