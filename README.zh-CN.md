@@ -20,16 +20,9 @@
 ### `v2.6.1` 新增内容
 
 - **R2 信任隔离与冻结协议**：候选输入与轨迹一律不可信；协议以 SHA-256 清单冻结，缺证拒绝，阻断误晋升、盲化泄露与隐私外带，回滚通过弃用候选（`KEEP_BASE`）完成；明确不宣称防御宿主失陷或采集者整体造假。
-- **故障闭锁门禁**（[engine/autoresearch.py](engine/autoresearch.py)、[engine/runner.py](engine/runner.py)、[engine/harness.py](engine/harness.py)）：任臂脱落、超时或不依从时，ITT 与 per-protocol 必须双 `KEEP`（双拒不可退回中位数）；`negative_control_failed` 布尔自探针/试验贯通，失败或基线声明/协议要求却缺有效负对照分即 `DISCARD`；保留并拒绝 `spread=None`；`out_of_sandbox_reads` 透传判别力检查；区分回答篇幅与系统字节增长，`_bloat_gate` 仅在探针增益 + 成对 `promote=True` + `verbosity_bias=False` 且 `allow_bloat_with_probe_gain=True`（默认）时豁免，仍保留硬顶 `max_bytes`；成对裁判用 `pairwise_judge_fn(prompt,left,right)` 真 AB/BA，单答 `judge_fn` 标注 `order_repeat_consistency`。
-- **评测盲化与轨迹加固**（[engine/transcript_audit.py](engine/transcript_audit.py)）：扫描全部可见文件与目录（含空的 `benchmark`、`evals`、`rubrics`），覆盖扩展英文及中文评测/评分/消融词；常规 `tests/`、`test_*.py` 及自身技能文档不误杀；shell `cat/head/tail/sed/less/nl` 读取计入 `opened_files`。
+- **故障闭锁门禁**（[engine/autoresearch.py](engine/autoresearch.py)、[engine/runner.py](engine/runner.py)、[engine/harness.py](engine/harness.py)）：任臂脱落、超时或不依从时，ITT 与 per-protocol 必须双 `KEEP`（双拒不可退回中位数）；`negative_control_failed` 布尔自探针/试验贯通，失败或基线声明/协议要求却缺有效负对照分即 `DISCARD`；必需负对照须在两臂两序逐 trial 校验有效完整证据后再聚合；保留并拒绝 `spread=None`；`out_of_sandbox_reads` 透传判别力检查；区分回答篇幅与系统字节增长，`_bloat_gate` 仅在探针增益 + 成对 `promote=True` + `verbosity_bias=False` 且 `allow_bloat_with_probe_gain=True`（默认）时豁免，仍保留硬顶 `max_bytes`；成对裁判用 `pairwise_judge_fn(prompt,left,right)` 真 AB/BA，单答 `judge_fn` 标注 `order_repeat_consistency`。
+- **评测盲化与轨迹加固**（[engine/transcript_audit.py](engine/transcript_audit.py)）：扫描全部投放文件与目录（含点目录及空的 `benchmark`、`evals`、`rubrics`），候选 prompt 与追加任务分开预检，覆盖扩展英文及中文评测/评分/消融词；常规 `tests/`、`test_*.py` 不误杀；伪文档头不豁免，仅调用方显式声明的精确可信文档摘要可跳过；shell `cat/head/tail/sed/less/nl` 读取计入 `opened_files`。
 - **规则执行器审计加固**（[engine/retro.py](engine/retro.py)）：`False`/false/no/none/not_eliminated/architecture_not_eliminated/uneliminated/pending/partial 优先否决 `RETIRE_CANDIDATE`；仅明确架构根除才退役；CLI `--input` 与 `--rules` 按稳定 rule ID 去重并累加 `failure_history`。
-
-### `v2.6.1` 新增内容
-
-- **评测盲化词边界审计**（[engine/transcript_audit.py](engine/transcript_audit.py)、[engine/runner.py](engine/runner.py)）：`check_eval_blinding()` 以词边界扫描候选工作区路径、文件名与候选 prompt 中的 `eval/test/judge/experiment/rubric/score/compare/benchmark/candidate/arena`；`allowed_domain_terms` 仅精准豁免显式词或路径（含“修 test runner”类正例），并配正负反例测试。
-- **负对照、成对顺序与冗长偏置门禁**（[engine/autoresearch.py](engine/autoresearch.py)、[engine/runner.py](engine/runner.py)）：`decide_ratchet()` 与消融套件遇到 `negative_control` 回归或显著膨胀（bytes/tokens 达基线 `>=1.25x`）即 `KEEP_BASE`/退化；成对强制 A/B 与 B/A 顺序并归一化均值优势，翻盘判 tie，缺序返回 `NO_ENTRY` 不可晋升；胜方在 `>=2` 个有效成对胜负中系统性显著更长（bytes/tokens 达 `>=1.25x` 的比例严格过半且中位数达标，缺失指标不计入分母）且无客观探针增益时显式标记 `verbosity_bias`；单次异常不触发。
-- **原始轨迹打开归因与掉线闭锁**（[engine/transcript_audit.py](engine/transcript_audit.py)、[engine/autoresearch.py](engine/autoresearch.py)、[engine/harness.py](engine/harness.py)）：按原始轨迹区分真实工具打开的 `opened` 与仅在 prompt 中出现的 `in_prompt_only`；出现 dropout/non-adherence 时先按全量分配重复数计算 `itt_summary`（缺失结果保守记 `0`），再算 per-protocol，掉线可翻转晋升即 `NO_ENTRY` fail closed。
-- **规则执行器审计与 v2.6 因果图**（[engine/retro.py](engine/retro.py)、[graph.json](graph.json)）：`audit_rule_enforcers()` 按故障历史核查 `architecture/type/lint_ci/test/prose_only`；`prose_only` 且 `count>=2` 判 `UPGRADE_REQUIRED`，根因已由架构消除判 `RETIRE_CANDIDATE`。Schema `2.6` 新增 4 个 `INV` 根因、4 个守卫与回归测试，达到 `18/18` 结构覆盖；`SKILL.md` 版本 `2.6.0` 且 `<7000 B`。
 
 ### `v2.5.0` 新增内容
 

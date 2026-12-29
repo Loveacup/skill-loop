@@ -298,6 +298,54 @@ def score_trial_dual(
     }
 
 
+def _blinding_fixture_inputs(fixture_dir: Path | None) -> tuple[list[str], list[str]]:
+    blinding_paths: list[str] = []
+    blinding_names: list[str] = []
+    if fixture_dir is not None:
+        fixture_root = Path(fixture_dir)
+        if fixture_root.is_dir():
+            for fp in sorted(fixture_root.rglob("*")):
+                rel = fp.relative_to(fixture_root).as_posix()
+                # Include every delivered path: files and dirs (including empty
+                # and dotted directories) are copied into the trial sandbox, so
+                # hidden leakage such as .cache/benchmark/answer.md must be
+                # checked before any trial starts.
+                blinding_paths.append(rel)
+                blinding_names.append(fp.name)
+    return blinding_paths, blinding_names
+
+
+def _check_eval_blinding_or_raise(
+    scenario: dict,
+    system_prompt: str,
+    *,
+    fixture_dir: Path | None,
+    allowed_domain_terms=None,
+    trusted_documents=None,
+) -> dict:
+    blinding_paths, blinding_names = _blinding_fixture_inputs(fixture_dir)
+    terms = allowed_domain_terms
+    if terms is None:
+        terms = scenario.get("allowed_domain_terms", scenario.get("allowed_terms"))
+    if trusted_documents is None:
+        trusted_documents = scenario.get("trusted_documents")
+    # Candidate system prompt and appended task prompt are independently
+    # untrusted inputs. Never concatenate them or grant header-based doc trust.
+    blinding = autoresearch.check_eval_blinding(
+        workspace_paths=blinding_paths,
+        filenames=blinding_names,
+        prompt=scenario.get("prompt", ""),
+        candidate_prompt=system_prompt,
+        allowed_domain_terms=terms,
+        trusted_documents=trusted_documents,
+    )
+    if not blinding["ok"]:
+        raise ValueError(
+            f"eval blinding violation in scenario {scenario.get('id')!r}: {blinding['reason']}"
+        )
+    return blinding
+
+
 def run_ablation_cell(
     scenario: dict,
     cond: str,
@@ -316,33 +364,15 @@ def run_ablation_cell(
     max_workers: int | None = None,
     judge_fn=None,
     pairwise_judge_fn=None,
+    trusted_documents=None,
 ) -> dict:
-    blinding_paths: list[str] = []
-    blinding_names: list[str] = []
-    if fixture_dir is not None:
-        fixture_root = Path(fixture_dir)
-        if fixture_root.is_dir():
-            for fp in sorted(fixture_root.rglob("*")):
-                rel = fp.relative_to(fixture_root).as_posix()
-                if any(part.startswith(".") for part in Path(rel).parts):
-                    continue
-                # Include directories (including empty benchmark/evals/rubrics
-                # dirs) so path-name blinding leakage cannot hide in a dir.
-                blinding_paths.append(rel)
-                blinding_names.append(fp.name)
-    terms = allowed_domain_terms
-    if terms is None:
-        terms = scenario.get("allowed_domain_terms", scenario.get("allowed_terms"))
-    blinding = autoresearch.check_eval_blinding(
-        workspace_paths=blinding_paths,
-        filenames=blinding_names,
-        prompt=f"{system_prompt}\n{scenario.get('prompt', '')}",
-        allowed_domain_terms=terms,
+    blinding = _check_eval_blinding_or_raise(
+        scenario,
+        system_prompt,
+        fixture_dir=fixture_dir,
+        allowed_domain_terms=allowed_domain_terms,
+        trusted_documents=trusted_documents,
     )
-    if not blinding["ok"]:
-        raise ValueError(
-            f"eval blinding violation in scenario {scenario.get('id')!r}: {blinding['reason']}"
-        )
     use_scorer = scorer_fn or (
         lambda tr: score_trial_dual(
             tr, scenario, model, hard_probes_fn=hard_probes_fn, judge_fn=judge_fn
@@ -422,6 +452,14 @@ def run_ablation_cell(
                     break
             if probe_gain:
                 break
+    nc_trial_count = len(agg.get("trials") or [])
+    nc_valid_count = len(nc_values)
+    expected_nc_trials = max(0, int(n))
+    negative_control_complete = (
+        nc_trial_count == expected_nc_trials
+        and nc_valid_count == expected_nc_trials
+        and not negative_control_failed
+    )
     if not nc_values:
         scenario_nc = scenario.get("negative_control_score")
         if scenario_nc is not None:
@@ -462,6 +500,9 @@ def run_ablation_cell(
             round(statistics.median(nc_values), 4) if nc_values else None
         ),
         "negative_control_failed": negative_control_failed,
+        "negative_control_trials": nc_trial_count,
+        "negative_control_valid_trials": nc_valid_count,
+        "negative_control_complete": negative_control_complete,
         "objective_probe_gain": probe_gain,
         "judge_mode": "pairwise_ab_ba" if pairwise_judge_fn is not None else "order_repeat_consistency",
         "trial_answers": [t.get("final_text") for t in agg["trials"]],
@@ -507,6 +548,7 @@ def run_ablation_suite(
             max_workers=max_workers,
             judge_fn=judge_fn,
             pairwise_judge_fn=pairwise_judge_fn,
+            trusted_documents=sc.get("trusted_documents", protocol.get("trusted_documents")),
         )
 
     def _run_scenario(sc):
@@ -516,6 +558,16 @@ def run_ablation_suite(
         # concurrency.
         allowed_terms = sc.get("allowed_domain_terms", protocol.get("allowed_domain_terms"))
         conditions = sc["conditions"]
+        # Precheck every condition + appended task before running any trial so
+        # a later leaking arm cannot execute after an earlier clean arm.
+        for _cond, prompt_text in conditions.items():
+            _check_eval_blinding_or_raise(
+                sc,
+                prompt_text,
+                fixture_dir=sc.get("fixture_dir"),
+                allowed_domain_terms=allowed_terms,
+                trusted_documents=sc.get("trusted_documents", protocol.get("trusted_documents")),
+            )
         out = []
         for cond in ("A", "B"):
             if cond in conditions:
@@ -624,8 +676,58 @@ def run_ablation_suite(
             cand_bytes = int(round(_avg_field(cand_cells, "sys_bytes", 0) or 0))
             base_tokens = _avg_field(base_cells, "avg_total_tokens")
             cand_tokens = _avg_field(cand_cells, "avg_total_tokens")
-            base_nc = _avg_field(base_cells, "negative_control_score")
-            cand_nc = _avg_field(cand_cells, "negative_control_score")
+            require_nc = bool(
+                protocol.get("require_negative_control") is True
+                or protocol.get("negative_control_required") is True
+                or base_rule.get("require_negative_control") is True
+                or base_rule.get("negative_control_required") is True
+                or sc.get("require_negative_control") is True
+                or sc.get("negative_control_required") is True
+            )
+
+            def _complete_nc_cell(cell: dict | None) -> bool:
+                if not isinstance(cell, dict):
+                    return False
+                if cell.get("negative_control_failed") is True:
+                    return False
+                if cell.get("negative_control_complete") is False:
+                    return False
+                valid_trials = cell.get("negative_control_valid_trials")
+                total_trials = cell.get("negative_control_trials")
+                if valid_trials is not None and total_trials is not None:
+                    try:
+                        if int(valid_trials) != int(total_trials):
+                            return False
+                    except (TypeError, ValueError):
+                        return False
+                return autoresearch._parse_finite(cell.get("negative_control_score")) is not None
+
+            base_nc_complete = bool(
+                a_ab is not None
+                and a_ba is not None
+                and all(_complete_nc_cell(cell) for cell in base_cells)
+            )
+            cand_nc_complete = bool(
+                b_ab is not None
+                and b_ba is not None
+                and all(_complete_nc_cell(cell) for cell in cand_cells)
+            )
+            if require_nc:
+                # Required negative control: validate valid complete evidence
+                # across both arms and both orders before any aggregation.
+                base_nc = (
+                    _avg_field(base_cells, "negative_control_score")
+                    if base_nc_complete
+                    else None
+                )
+                cand_nc = (
+                    _avg_field(cand_cells, "negative_control_score")
+                    if cand_nc_complete
+                    else None
+                )
+            else:
+                base_nc = _avg_field(base_cells, "negative_control_score")
+                cand_nc = _avg_field(cand_cells, "negative_control_score")
 
             base_payload: dict = {"median_score": base_score, "bytes": base_bytes}
             if base_tokens is not None:
@@ -634,6 +736,11 @@ def run_ablation_suite(
                 base_payload["negative_control_score"] = base_nc
             if any(cell.get("negative_control_failed") is True for cell in base_cells):
                 base_payload["negative_control_failed"] = True
+            if require_nc:
+                base_payload["negative_control_required"] = True
+                base_payload["negative_control_evidence_complete"] = base_nc_complete
+                if not base_nc_complete:
+                    base_payload["negative_control_missing_evidence"] = True
             base_summaries = _merge_cell_summaries(base_cells)
             if base_summaries is not None:
                 base_payload["itt_summary"] = base_summaries["itt_summary"]
@@ -679,8 +786,11 @@ def run_ablation_suite(
                     bool(cell.get("objective_probe_gain")) for cell in cand_cells
                 ),
             }
-            if protocol.get("require_negative_control") is True or protocol.get("negative_control_required") is True:
+            if require_nc:
                 cand_payload["negative_control_required"] = True
+                cand_payload["negative_control_evidence_complete"] = cand_nc_complete
+                if not cand_nc_complete:
+                    cand_payload["negative_control_missing_evidence"] = True
             if cand_tokens is not None:
                 cand_payload["avg_total_tokens"] = cand_tokens
             if cand_nc is not None:

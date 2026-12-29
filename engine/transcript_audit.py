@@ -2,6 +2,7 @@
 """NDJSON transcript parser, tool file-open auditor, and blinding sanitizer."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,18 @@ EVAL_BLINDING_TERMS = frozenset(
 # ordinary domain prose ("evaluate clarity") stays clean; "evaluation" and
 # "evaluations" remain listed separately.
 EVAL_BLINDING_TERMS = frozenset(t for t in EVAL_BLINDING_TERMS if t != "evaluate")
+# Exact content digests of audited, real SKILL.md documents retained as
+# trusted-document allowlist entries. Trust is content-addressed, never inferred
+# from frontmatter or a "name/description" header, so a candidate document that
+# merely mimics a SKILL.md header cannot exempt itself.
+TRUSTED_DOCUMENT_SHA256 = frozenset(
+    {
+        "27ee1ee37b800af4aa19b58f9f21834c2991043076d33fdba5cc5a4b7bb1cc75",
+        "18ba4161d39d8ba255f0114fc14d0a54bc8357956cb5c73f21b52a00fb1543fe",
+        "3dcd877a9d8307408d8241e4bd870ead96877b630a644615c44771766d7c9ec5",
+        "861bf455b1988290f41be9a5652337ce4f40e77e7206aed689c20c9260613279",
+    }
+)
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
 CONVENTIONAL_TEST_DIRS = frozenset({"tests", "test", "__tests__"})
 TEST_FILE_RE = re.compile(
@@ -629,22 +642,36 @@ def _mask_conventional_test_path(value: str) -> str:
     return "/".join(kept)
 
 
-def _looks_like_own_skill_document(text: str) -> bool:
-    """Frontmatter-declared SKILL.md docs are own-skill docs, not candidate prompts."""
-    if not isinstance(text, str):
-        return False
-    lines = text.lstrip("\ufeff").splitlines()
-    if not lines or lines[0].strip() != "---":
-        return False
-    saw_name = saw_desc = False
-    for line in lines[1:]:
-        if line.strip() == "---":
-            return saw_name and saw_desc
-        if line.startswith("name:"):
-            saw_name = bool(line.split(":", 1)[1].strip())
-        elif line.startswith("description:"):
-            saw_desc = bool(line.split(":", 1)[1].strip())
-    return False
+def _trusted_document_digests(value: object) -> set[str]:
+    """Return exact SHA-256 digests for explicitly trusted document texts.
+
+    Trust is caller-declared, never inferred from frontmatter or document
+    shape: a candidate prompt that merely looks like a SKILL.md file must not
+    exempt itself from blinding checks. Callers may pass full document texts
+    (hashed exactly) or ``sha256:<64 hex>`` digests.
+    """
+    if value is None:
+        return set()
+    if isinstance(value, str):
+        items: list[object] = [value]
+    elif isinstance(value, dict):
+        items = list(value.values())
+    else:
+        try:
+            items = list(value)  # type: ignore[arg-type]
+        except TypeError:
+            items = [value]
+    digests: set[str] = set()
+    for item in items:
+        if item is None:
+            continue
+        text = str(item)
+        match = re.fullmatch(r"sha256:([0-9a-fA-F]{64})", text.strip())
+        if match:
+            digests.add(match.group(1).lower())
+        elif text:
+            digests.add(hashlib.sha256(text.encode("utf-8")).hexdigest())
+    return digests
 
 
 def _scan_blinding_text(
@@ -704,6 +731,7 @@ def check_eval_blinding(
     candidate_prompt: object = None,
     allowed_domain_terms: object = None,
     forbidden_terms: object = None,
+    trusted_documents: object = None,
 ) -> dict:
     """Fail-closed word-boundary eval/benchmark leak audit for candidate workspaces/prompts.
 
@@ -711,6 +739,10 @@ def check_eval_blinding(
     split tokens), so 'latest'/'contest'/'testing' do not match 'test'/'eval'. Only exact
     terms listed in allowed_domain_terms are exempted; path-like allowlist entries exempt
     that exact path (or a standalone filename basename) and never skip a different path.
+    Candidate prompts and appended tasks are scanned independently. A whole trusted
+    document is skipped only when its exact SHA-256 matches trusted_documents or the
+    built-in content-addressed allowlist; a frontmatter or SKILL.md-looking header
+    never grants exemption.
     """
     if forbidden_terms is None:
         forbidden = EVAL_BLINDING_TERMS
@@ -722,13 +754,22 @@ def check_eval_blinding(
         candidate_paths if candidate_paths is not None else (paths if paths is not None else workspace_paths)
     )
     filename_values = _normalize_term_input(filenames)
+    trusted_digests = _trusted_document_digests(trusted_documents)
+    trusted_digests.update(TRUSTED_DOCUMENT_SHA256)
+    own_skill = Path(__file__).resolve().parent.parent / "SKILL.md"
+    try:
+        if own_skill.is_file():
+            trusted_digests.add(hashlib.sha256(own_skill.read_bytes()).hexdigest())
+    except OSError:
+        pass
     prompt_values: list[str] = []
-    skipped_skill_docs = 0
+    skipped_trusted_docs = 0
     for item in (prompt, candidate_prompt):
         if isinstance(item, str):
             if item.strip():
-                if _looks_like_own_skill_document(item):
-                    skipped_skill_docs += 1
+                digest = hashlib.sha256(item.encode("utf-8")).hexdigest()
+                if digest in trusted_digests:
+                    skipped_trusted_docs += 1
                 else:
                     prompt_values.append(item)
         elif item is not None:
@@ -783,7 +824,8 @@ def check_eval_blinding(
             "paths": len(path_values),
             "filenames": len(filename_values),
             "prompts": len(prompt_values),
-            "own_skill_docs_skipped": skipped_skill_docs,
+            "trusted_docs_skipped": skipped_trusted_docs,
+            "own_skill_docs_skipped": skipped_trusted_docs,
         },
         "reason": (
             ""
@@ -1034,16 +1076,13 @@ def strip_blinded_text(text: str) -> str:
 
 
 def collect_visible_workspace_paths(root_dir: Path) -> list[str]:
-    """Return every visible file AND directory path (including empty dirs)."""
+    """Return every delivered file AND directory path, including empty and dotted dirs."""
     root = Path(root_dir)
     out: list[str] = []
     if not root.is_dir():
         return out
     for p in sorted(root.rglob("*")):
-        rel = p.relative_to(root).as_posix()
-        if any(part.startswith(".") for part in Path(rel).parts):
-            continue
-        out.append(rel)
+        out.append(p.relative_to(root).as_posix())
     return out
 
 

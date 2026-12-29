@@ -160,12 +160,24 @@ def _negative_control_required(baseline: dict, candidate: dict, rule: dict) -> b
 
 def _negative_control_gate(baseline: dict, candidate: dict, rule: dict | None = None) -> dict | None:
     rule = rule or {}
+    required = _negative_control_required(baseline, candidate, rule)
     for arm_name, arm in (("baseline", baseline), ("candidate", candidate)):
         if arm.get("negative_control_regression") is True or arm.get("negative_control_failed") is True:
             return {
                 "verdict": "DISCARD",
                 "tombstone_tag": "KEEP_BASE",
                 "reason": f"negative_control failed/regression flagged by {arm_name} (KEEP_BASE)",
+            }
+        if (
+            arm.get("negative_control_missing_evidence") is True
+            or arm.get("negative_control_evidence_complete") is False
+        ):
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "KEEP_BASE",
+                "reason": (
+                    f"negative_control required complete evidence missing/invalid for {arm_name} (KEEP_BASE)"
+                ),
             }
     fails = candidate.get("negative_control_failures")
     if isinstance(fails, (int, float)) and not isinstance(fails, bool) and fails > 0:
@@ -176,7 +188,6 @@ def _negative_control_gate(baseline: dict, candidate: dict, rule: dict | None = 
         }
     cand_nc = _negative_control_value(candidate)
     base_nc = _negative_control_value(baseline)
-    required = _negative_control_required(baseline, candidate, rule)
     declares = _declares_negative_control(baseline)
     if cand_nc is None:
         if declares or required:
@@ -190,7 +201,15 @@ def _negative_control_gate(baseline: dict, candidate: dict, rule: dict | None = 
             }
         return None
     if base_nc is None:
-        if not required and not declares:
+        if required:
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "KEEP_BASE",
+                "reason": (
+                    "negative_control required but missing valid baseline score (KEEP_BASE)"
+                ),
+            }
+        if not declares:
             return None
         base_nc = 1.0
     if cand_nc < base_nc - NEGATIVE_CONTROL_EPSILON:

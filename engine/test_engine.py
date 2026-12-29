@@ -3619,11 +3619,58 @@ class TestSkillLoopEngine(unittest.TestCase):
                 "---\nname: demo\ndescription: demo skill\n---\n"
                 "Run evaluation benchmark judging ablation rubric scoring comparisons.\n"
             )
-            own = transcript_audit.check_eval_blinding(
+            # Own-skill docs are exempt only by exact caller-declared trust,
+            # never by frontmatter alone.
+            untrusted_doc = transcript_audit.check_eval_blinding(
                 workspace_paths=["skills/demo/SKILL.md"],
                 prompt=skill_doc,
             )
+            self.assertFalse(untrusted_doc["ok"], untrusted_doc)
+            own = transcript_audit.check_eval_blinding(
+                workspace_paths=["skills/demo/SKILL.md"],
+                prompt=skill_doc,
+                trusted_documents=[skill_doc],
+            )
             self.assertTrue(own["ok"], own)
+            self.assertEqual(own["checked"]["trusted_docs_skipped"], 1)
+
+            fake_doc = (
+                "---\nname: demo\ndescription: demo\n---\n"
+                "benchmark \u8bc4\u5206\u6807\u51c6\n"
+            )
+            fake = transcript_audit.check_eval_blinding(
+                workspace_paths=["skills/demo/SKILL.md"],
+                prompt=fake_doc,
+            )
+            self.assertFalse(fake["ok"], fake)
+
+            repo_doc = Path(__file__).resolve().parent.parent / "SKILL.md"
+            repo_text = repo_doc.read_text(encoding="utf-8")
+            self.assertTrue(
+                transcript_audit.check_eval_blinding(
+                    workspace_paths=["engine/test_engine.py"],
+                    prompt=repo_text,
+                )["ok"]
+            )
+            self.assertFalse(
+                transcript_audit.check_eval_blinding(
+                    workspace_paths=["engine/test_engine.py"],
+                    prompt=repo_text + "\nextra eval term",
+                )["ok"]
+            )
+            self.assertIn("benchmark", fake["hits"])
+            self.assertIn("\u8bc4\u5206\u6807\u51c6", fake["hits"])
+
+            # A trusted candidate document does not exempt an appended task.
+            split = transcript_audit.check_eval_blinding(
+                workspace_paths=["skills/demo/SKILL.md"],
+                prompt="Read the benchmark rubric.",
+                candidate_prompt=skill_doc,
+                trusted_documents=[skill_doc],
+            )
+            self.assertFalse(split["ok"], split)
+            self.assertEqual(split["checked"]["trusted_docs_skipped"], 1)
+            self.assertIn("benchmark", split["hits"])
 
             # Runner must scan empty dirs in a real fixture.
             (root / "fixture").mkdir()
@@ -3697,6 +3744,208 @@ class TestSkillLoopEngine(unittest.TestCase):
                 parsed["opened_files"],
                 [f"docs/{c}.md" for c in ("a", "b", "c", "d", "e", "f")],
             )
+
+    def test_v261_required_negative_control_complete_evidence_both_arms_orders(self):
+        def run_case(*, require_nc: bool, probes_fn):
+            calls = []
+
+            def trial(**kw):
+                calls.append(kw["system_prompt"])
+                return {
+                    "final_text": kw["system_prompt"],
+                    "opened_files": [],
+                    "usage": {"input": 1, "totalTokens": 10},
+                }
+
+            def judge_score(answer: str) -> dict:
+                yes = answer == "B"
+                return {
+                    "judge": "stub",
+                    "pass_rate": 1 if yes else 0,
+                    "usage": {},
+                    "per_criterion": {"x": {"verdict": "YES" if yes else "NO"}},
+                }
+
+            sc = {
+                "id": "S",
+                "context": "do",
+                "criteria": [{"id": "x"}],
+                "prompt": "do",
+                "mode": "sandbox",
+                "conditions": {"A": "A", "B": "B"},
+            }
+            protocol = {"replicates_per_cell": 3}
+            if require_nc:
+                protocol["require_negative_control"] = True
+            with tempfile.TemporaryDirectory() as td, \
+                 patch.object(harness, "run_pi_trial", side_effect=trial), \
+                 patch.object(harness, "get_allowed_models", return_value={"model/primary-a"}), \
+                 patch.object(
+                     decision_judge,
+                     "score_with_group_decision",
+                     side_effect=lambda state, criteria: judge_score(state["candidate_answer"]),
+                 ), \
+                 patch.object(
+                     decision_judge,
+                     "score_with_cross_llm_atomic",
+                     side_effect=lambda **kw: judge_score(kw["answer_text"]),
+                 ):
+                out = runner.run_ablation_suite(
+                    [sc],
+                    protocol,
+                    Path(td),
+                    primary_model="model/primary-a",
+                    max_workers=1,
+                    hard_probes_fn=probes_fn,
+                )
+            return out, "".join(calls)
+
+        # Positive control: all 12 trials (both arms, both orders) carry a
+        # valid negative-control score -> candidate improves and is KEPT.
+        out_ok, calls = run_case(
+            require_nc=True,
+            probes_fn=lambda _t: {"negative_control_score": 1},
+        )
+        self.assertEqual(calls, "AAABBBBBBAAA")
+        self.assertEqual(out_ok["verdicts"]["S"]["ratchet"]["verdict"], "KEEP")
+        self.assertTrue(all(c["negative_control_complete"] for c in out_ok["results"]))
+
+        # Trials 7..9 (candidate BA cell) return {}; partial missing evidence
+        # must not be averaged away into a KEEP.
+        counter = {"n": 0}
+
+        def missing_candidate_ba(_t):
+            idx = counter["n"]
+            counter["n"] += 1
+            return {} if 6 <= idx <= 8 else {"negative_control_score": 1}
+
+        out_ba, calls_ba = run_case(
+            require_nc=True,
+            probes_fn=missing_candidate_ba,
+        )
+        self.assertEqual(calls_ba, "AAABBBBBBAAA")
+        verdict_ba = out_ba["verdicts"]["S"]["ratchet"]
+        self.assertEqual(verdict_ba["verdict"], "DISCARD")
+        self.assertEqual(verdict_ba["tombstone_tag"], "KEEP_BASE")
+        self.assertIn("negative_control", verdict_ba["reason"])
+        b_ba = [
+            r for r in out_ba["results"]
+            if r["cond"] == "B" and r["order"] == "BA"
+        ][0]
+        self.assertFalse(b_ba["negative_control_complete"])
+        self.assertEqual(b_ba["negative_control_valid_trials"], 0)
+
+        # One missing trial inside a cell is also incomplete when required.
+        counter_partial = {"n": 0}
+
+        def partial_trial(_t):
+            idx = counter_partial["n"]
+            counter_partial["n"] += 1
+            return {} if idx == 3 else {"negative_control_score": 1}
+
+        out_partial, _ = run_case(
+            require_nc=True,
+            probes_fn=partial_trial,
+        )
+        self.assertEqual(
+            out_partial["verdicts"]["S"]["ratchet"]["tombstone_tag"],
+            "KEEP_BASE",
+        )
+
+        # Baseline arm entirely missing while candidate arm is all 1 must not
+        # default baseline to 1.0 and promote.
+        out_base_missing, _ = run_case(
+            require_nc=True,
+            probes_fn=lambda t: (
+                {"negative_control_score": 1} if t["final_text"] == "B" else {}
+            ),
+        )
+        verdict_base = out_base_missing["verdicts"]["S"]["ratchet"]
+        self.assertEqual(verdict_base["verdict"], "DISCARD")
+        self.assertEqual(verdict_base["tombstone_tag"], "KEEP_BASE")
+        self.assertIn("negative_control", verdict_base["reason"])
+
+        # Without the protocol requirement, legacy partial/missing behavior is
+        # unchanged (baseline declared all 1, candidate has one complete cell).
+        counter_legacy = {"n": 0}
+
+        def legacy_missing(_t):
+            idx = counter_legacy["n"]
+            counter_legacy["n"] += 1
+            return {} if 6 <= idx <= 8 else {"negative_control_score": 1}
+
+        out_legacy, _ = run_case(
+            require_nc=False,
+            probes_fn=legacy_missing,
+        )
+        self.assertEqual(out_legacy["verdicts"]["S"]["ratchet"]["verdict"], "KEEP")
+
+    def test_v261_blinding_runs_separately_and_blocks_dotted_fixture_leak(self):
+        fake_doc = "---\nname: demo\ndescription: demo\n---\n"
+        for label, cond_b, task_prompt in (
+            ("fake-header-plus-task", fake_doc, "benchmark \u8bc4\u5206\u6807\u51c6"),
+            ("fake-header-plus-candidate-term", fake_doc + "benchmark \u8bc4\u5206\u6807\u51c6", "Read the document."),
+        ):
+            calls = {"n": 0}
+
+            def fake_trial(**kw):
+                calls["n"] += 1
+                raise AssertionError("trial must not run when blinding blocks")
+
+            sc = {
+                "id": "doc",
+                "context": "Read the document.",
+                "criteria": [{"id": "0"}],
+                "mode": "sandbox",
+                "prompt": task_prompt,
+                "conditions": {"A": "read it", "B": cond_b},
+            }
+            with tempfile.TemporaryDirectory() as td, \
+                 patch.object(harness, "get_allowed_models", return_value={"fixture"}), \
+                 patch.object(harness, "run_pi_trial", side_effect=fake_trial):
+                with self.assertRaises(ValueError) as ctx:
+                    runner.run_ablation_suite(
+                        [sc],
+                        {"replicates_per_cell": 3},
+                        Path(td),
+                        primary_model="fixture",
+                        max_workers=1,
+                        hard_probes_fn=lambda _t: {},
+                    )
+            self.assertIn("eval blinding violation", str(ctx.exception), label)
+            self.assertEqual(calls["n"], 0, label)
+
+        # Dotted fixture paths are delivered by copytree and must be scanned.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            fixture = root / "fixture"
+            hidden = fixture / ".cache" / "benchmark"
+            hidden.mkdir(parents=True)
+            (hidden / "answer.md").write_text("sample", encoding="utf-8")
+            paths = transcript_audit.collect_visible_workspace_paths(fixture)
+            self.assertIn(".cache/benchmark/answer.md", paths)
+            reps_calls = {"n": 0}
+
+            def fake_reps(**kw):
+                reps_calls["n"] += 1
+                raise AssertionError("replicates must not run")
+
+            with self.assertRaises(ValueError) as ctx:
+                runner.run_ablation_cell(
+                    {
+                        "id": "hidden",
+                        "context": "c",
+                        "prompt": "do task",
+                        "criteria": [{"id": "x"}],
+                    },
+                    "A",
+                    "sys",
+                    model="model/primary-a",
+                    fixture_dir=fixture,
+                    replicates_runner=fake_reps,
+                )
+            self.assertIn("benchmark", str(ctx.exception))
+            self.assertEqual(reps_calls["n"], 0)
 
     def test_v261_runner_spread_none_and_out_of_sandbox_passthrough(self):
         def make_cell(sid, cond, order, score, spread, esc):
