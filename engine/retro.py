@@ -304,6 +304,7 @@ def _external_history_count(failure_history: Any, rule_id: str, index: int) -> i
     if isinstance(failure_history, (list, tuple)):
         matched = False
         count = 0
+        seen_event_ids: set[str] = set()
         for event in failure_history:
             if isinstance(event, dict):
                 ids = {
@@ -313,6 +314,18 @@ def _external_history_count(failure_history: Any, rule_id: str, index: int) -> i
                 }
                 if rule_id in ids:
                     matched = True
+                    # Stable event ID deduplication prevents replaying the same
+                    # trace record from inflating the failure count.
+                    stable = None
+                    for id_key in ("event_id", "trace_id", "record_id", "id"):
+                        val = event.get(id_key)
+                        if val is not None and str(val).strip():
+                            stable = f"{id_key}:{val}"
+                            break
+                    if stable is not None:
+                        if stable in seen_event_ids:
+                            continue
+                        seen_event_ids.add(stable)
                     if _history_entry_is_failure(event):
                         count += 1
             elif str(event) == rule_id:
@@ -339,23 +352,101 @@ def _rule_enforcer(rule: dict[str, Any]) -> str:
     return ""
 
 
-def _is_architecture_eliminated(rule: dict[str, Any]) -> bool:
-    for key in (
+NEGATIVE_ELIMINATION_STATES = frozenset(
+    {
+        "false",
+        "no",
+        "none",
+        "not_eliminated",
+        "architecture_not_eliminated",
+        "uneliminated",
+        "pending",
+        "partial",
+    }
+)
+POSITIVE_ELIMINATION_STATES = frozenset(
+    {
+        "true",
+        "yes",
         "architecture_eliminated",
         "root_cause_eliminated",
         "root_cause_eliminated_by_architecture",
         "eliminated_by_architecture",
+        "architecture_elimination",
+        "eliminated",
+    }
+)
+_ELIMINATION_BOOL_KEYS = (
+    "architecture_eliminated",
+    "root_cause_eliminated",
+    "root_cause_eliminated_by_architecture",
+    "eliminated_by_architecture",
+    "eliminated",
+)
+_ELIMINATION_STATUS_KEYS = (
+    "eliminated_by",
+    "elimination",
+    "elimination_layer",
+    "status",
+    "root_cause_status",
+    "architecture_status",
+    "architecture_elimination_status",
+)
+
+
+def _elimination_state_is_negative(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value is False
+    if value is None:
+        return False
+    val = str(value).strip().lower()
+    if val in NEGATIVE_ELIMINATION_STATES:
+        return True
+    return (
+        "not_eliminated" in val
+        or "uneliminated" in val
+        or val.startswith("not_")
+        or "pending" in val
+        or "partial" in val
+    )
+
+
+def _is_architecture_eliminated(rule: dict[str, Any]) -> bool:
+    if not isinstance(rule, dict):
+        return False
+    # Negative elimination declarations always veto positive prose/substrings.
+    for key in _ELIMINATION_BOOL_KEYS:
+        if key in rule and _elimination_state_is_negative(rule.get(key)):
+            return False
+    for key in _ELIMINATION_STATUS_KEYS + (
+        "category",
+        "root_cause_category",
+        "elimination_state",
+        "eliminated_status",
     ):
-        if rule.get(key) is True:
+        if key in rule and _elimination_state_is_negative(rule.get(key)):
+            return False
+    remediation = rule.get("remediation")
+    if isinstance(remediation, dict):
+        for key in ("layer", "status", "elimination", "eliminated"):
+            if key in remediation and _elimination_state_is_negative(remediation.get(key)):
+                return False
+
+    for key in _ELIMINATION_BOOL_KEYS:
+        val = rule.get(key)
+        if val is True:
             return True
-    for key in ("eliminated_by", "elimination", "elimination_layer", "status", "root_cause_status"):
+        if isinstance(val, str) and val.strip().lower() in POSITIVE_ELIMINATION_STATES:
+            return True
+    for key in _ELIMINATION_STATUS_KEYS:
         val = str(rule.get(key) or "").strip().lower()
+        if val in POSITIVE_ELIMINATION_STATES:
+            return True
         if "architect" in val and ("eliminat" in val or "root_cause" in val or val == "architecture"):
             return True
     category = str(rule.get("category") or rule.get("root_cause_category") or "").strip().lower()
     if category in {"architecture", "architectural", "architecture_elimination", "architecture_eliminated"}:
         return True
-    remediation = rule.get("remediation")
     if isinstance(remediation, dict):
         layer = str(remediation.get("layer") or "").strip().lower()
         if layer in {"architecture", "architectural"}:
@@ -413,19 +504,42 @@ def audit_rule_enforcers(
     else:
         raw_rules = []
 
-    output: list[dict[str, Any]] = []
+    # Deduplicate rules by stable rule ID while accumulating their inline
+    # failure counts (external history is counted once per stable ID).
+    merged_rules: list[dict[str, Any]] = []
+    inline_totals: dict[str, int] = {}
+    seen_indices: dict[str, int] = {}
     for index, raw_rule in enumerate(raw_rules):
         if isinstance(raw_rule, str):
             rule: dict[str, Any] = {"id": raw_rule, "enforcer": raw_rule}
         elif isinstance(raw_rule, dict):
-            rule = raw_rule
+            rule = dict(raw_rule)
         else:
             continue
+        rid = _rule_identifier(rule, index)
+        inline_totals[rid] = inline_totals.get(rid, 0) + _inline_failure_count(rule)
+        if rid in seen_indices:
+            existing = merged_rules[seen_indices[rid]]
+            if not _rule_enforcer(existing) and _rule_enforcer(rule):
+                existing["enforcer"] = _rule_enforcer(rule)
+            # Preserve negative elimination priority across duplicates.
+            if not _is_architecture_eliminated(rule):
+                existing["architecture_eliminated"] = False
+            continue
+        rule["_stable_index"] = len(merged_rules)
+        seen_indices[rid] = len(merged_rules)
+        merged_rules.append(rule)
+
+    output: list[dict[str, Any]] = []
+    for rule in merged_rules:
+        index = int(rule.pop("_stable_index", 0))
         rid = _rule_identifier(rule, index)
         enforcer = _rule_enforcer(rule)
         external_count = _external_history_count(failure_history, rid, index)
         failure_count = (
-            external_count if external_count is not None else _inline_failure_count(rule)
+            external_count
+            if external_count is not None
+            else inline_totals.get(rid, _inline_failure_count(rule))
         )
         if _is_architecture_eliminated(rule):
             verdict = "RETIRE_CANDIDATE"
@@ -499,7 +613,6 @@ def extract_rule_enforcer_inputs(records: list[dict[str, Any]]) -> list[dict[str
                 "id": rid,
                 "enforcer": enforcer,
                 "failure_count": 0,
-                "architecture_eliminated": False,
             }
             buckets[rid] = bucket
         if not _record_is_all_green(rec):
@@ -509,9 +622,24 @@ def extract_rule_enforcer_inputs(records: list[dict[str, Any]]) -> list[dict[str
             except (TypeError, ValueError):
                 weight = 1
             bucket["failure_count"] += weight
-        if _is_architecture_eliminated(rec):
-            bucket["architecture_eliminated"] = True
-    return [buckets[key] for key in sorted(buckets)]
+        decl_keys = (
+            _ELIMINATION_BOOL_KEYS
+            + _ELIMINATION_STATUS_KEYS
+            + ("category", "root_cause_category", "remediation")
+        )
+        if any(k in rec for k in decl_keys):
+            if _is_architecture_eliminated(rec):
+                if not bucket.get("_negative_elim"):
+                    bucket["architecture_eliminated"] = True
+            elif any(k in rec for k in _ELIMINATION_BOOL_KEYS + _ELIMINATION_STATUS_KEYS):
+                bucket["_negative_elim"] = True
+                bucket["architecture_eliminated"] = False
+    out: list[dict[str, Any]] = []
+    for key in sorted(buckets):
+        bucket = buckets[key]
+        bucket.pop("_negative_elim", None)
+        out.append(bucket)
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -548,9 +676,9 @@ def main(argv: list[str] | None = None) -> int:
     auto_rules = extract_rule_enforcer_inputs(records)
     if args.rules:
         rules_data = json.loads(Path(args.rules).read_text(encoding="utf-8"))
-        audit_result = audit_rule_enforcers(rules_data)
+        audit_result = audit_rule_enforcers(rules_data, failure_history=records)
     elif args.audit_enforcers or auto_rules:
-        audit_result = audit_rule_enforcers(auto_rules)
+        audit_result = audit_rule_enforcers(auto_rules, failure_history=records)
     payload: dict[str, Any] = {
         "total_records": len(records),
         "cluster_count": len(clusters),

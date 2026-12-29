@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import inspect
 import json
 from pathlib import Path
 import statistics
@@ -73,12 +74,127 @@ def _merge_cell_summaries(cells: list[dict]) -> dict | None:
     }
 
 
+def _normalize_pairwise_choice(raw) -> str:
+    """Return 'left', 'right', or 'tie' from a pairwise judge payload."""
+    if isinstance(raw, bool):
+        return "left" if raw else "right"
+    if isinstance(raw, str):
+        val = raw.strip().lower()
+        if val in {"left", "a", "first", "1", "left_wins", "win_left"}:
+            return "left"
+        if val in {"right", "b", "second", "2", "right_wins", "win_right"}:
+            return "right"
+        return "tie"
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        if raw > 0:
+            return "left"
+        if raw < 0:
+            return "right"
+        return "tie"
+    if isinstance(raw, dict):
+        for key in ("winner", "preferred", "preference", "choice", "verdict", "result"):
+            if key in raw and raw.get(key) is not None:
+                return _normalize_pairwise_choice(raw.get(key))
+        if raw.get("left_wins") is True or raw.get("prefer_left") is True:
+            return "left"
+        if raw.get("right_wins") is True or raw.get("prefer_right") is True:
+            return "right"
+        for key in ("score", "delta", "margin"):
+            val = autoresearch._parse_finite(raw.get(key))
+            if val is not None:
+                if val > 0:
+                    return "left"
+                if val < 0:
+                    return "right"
+                return "tie"
+    return "tie"
+
+
+def evaluate_pairwise_ab_ba(
+    prompt: str,
+    answer_a: str,
+    answer_b: str,
+    pairwise_judge_fn,
+    *,
+    context: str | None = None,
+) -> dict:
+    """True AB then BA pairwise judging with swapped left/right positions."""
+    full_prompt = f"{context}\n{prompt}" if context else prompt
+    raw_ab = pairwise_judge_fn(full_prompt, answer_a, answer_b)
+    raw_ba = pairwise_judge_fn(full_prompt, answer_b, answer_a)
+    side_ab = _normalize_pairwise_choice(raw_ab)
+    side_ba = _normalize_pairwise_choice(raw_ba)
+    winner_ab = {"left": "A", "right": "B"}.get(side_ab, "tie")
+    winner_ba = {"left": "B", "right": "A"}.get(side_ba, "tie")
+    if winner_ab == "tie" or winner_ba == "tie":
+        order_flip = False
+        winner = "tie"
+    elif winner_ab != winner_ba:
+        order_flip = True
+        winner = "tie"
+    else:
+        order_flip = False
+        winner = winner_ab
+    promote = winner == "B"
+    status = (
+        "TIE_ORDER_FLIP"
+        if order_flip
+        else ("CONFIRMED_B" if winner == "B" else ("CONFIRMED_A" if winner == "A" else "TIE"))
+    )
+    return {
+        "mode": "pairwise_ab_ba",
+        "prompt": full_prompt,
+        "ab": raw_ab,
+        "ba": raw_ba,
+        "winner_ab": winner_ab,
+        "winner_ba": winner_ba,
+        "winner": winner,
+        "status": status,
+        "promote": promote,
+        "verbosity_bias": False,
+        "order_flip": order_flip,
+        "missing_order": False,
+    }
+
+
+def _normalize_single_judge_result(raw, criteria: list[dict]) -> dict:
+    if isinstance(raw, bool):
+        pass_rate = 1.0 if raw else 0.0
+        raw = {"pass_rate": pass_rate}
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        raw = {"pass_rate": float(raw)}
+    if isinstance(raw, dict):
+        per_c = raw.get("per_criterion")
+        if not isinstance(per_c, dict):
+            pass_rate = autoresearch._parse_finite(raw.get("pass_rate", raw.get("score", raw.get("rate"))))
+            if pass_rate is None:
+                pass_rate = 0.0
+            per_c = {
+                str(c.get("id", i)): {"verdict": "YES" if pass_rate >= 0.5 else "NO"}
+                for i, c in enumerate(criteria)
+                if isinstance(c, dict)
+            }
+        return {
+            "judge": str(raw.get("judge") or raw.get("judge_model") or "single_answer_judge"),
+            "per_criterion": per_c,
+            "usage": raw.get("usage") if isinstance(raw.get("usage"), dict) else {},
+            "pass_rate": autoresearch._parse_finite(raw.get("pass_rate", raw.get("score"))) or 0.0,
+        }
+    return {
+        "judge": "single_answer_judge",
+        "per_criterion": {},
+        "usage": {},
+        "pass_rate": 0.0,
+    }
+
+
 def score_trial_dual(
     trial: dict,
     scenario: dict,
     eval_model: str,
     *,
     hard_probes_fn=None,
+    judge_fn=None,
 ) -> dict:
     opened = trial.get("opened_files") or []
     is_sandbox = scenario.get("mode", "qa") == "sandbox"
@@ -94,13 +210,40 @@ def score_trial_dual(
         state["deterministic_probes"] = probes
 
     d_res = decision_judge.score_with_group_decision(state, scenario["criteria"])
-    l_res = decision_judge.score_with_cross_llm_atomic(
-        answer_text=trial["final_text"],
-        task_context=scenario["context"],
-        criteria=scenario["criteria"],
-        eval_model=eval_model,
-        opened_files=opened if is_sandbox else None,
-    )
+    if judge_fn is not None:
+        prompt_text = f"{scenario['context']}\n{scenario.get('prompt', '')}"
+        answer_text = trial["final_text"]
+        raw_judge = None
+        try:
+            sig = inspect.signature(judge_fn)
+            positional = [
+                p
+                for p in sig.parameters.values()
+                if p.kind
+                in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            has_varargs = any(
+                p.kind == inspect.Parameter.VAR_POSITIONAL for p in sig.parameters.values()
+            )
+            if has_varargs or len(positional) >= 3:
+                raw_judge = judge_fn(prompt_text, answer_text, scenario)
+            elif len(positional) == 2:
+                raw_judge = judge_fn(prompt_text, answer_text)
+            elif len(positional) == 1:
+                raw_judge = judge_fn(answer_text)
+            else:
+                raw_judge = judge_fn()
+        except (TypeError, ValueError):
+            raw_judge = judge_fn(prompt_text, answer_text)
+        l_res = _normalize_single_judge_result(raw_judge, scenario["criteria"])
+    else:
+        l_res = decision_judge.score_with_cross_llm_atomic(
+            answer_text=trial["final_text"],
+            task_context=scenario["context"],
+            criteria=scenario["criteria"],
+            eval_model=eval_model,
+            opened_files=opened if is_sandbox else None,
+        )
 
     per_c = dict(l_res["per_criterion"])
     if isinstance(probes.get("criterion_overrides"), dict):
@@ -132,6 +275,11 @@ def score_trial_dual(
             probe_gain = True
             break
 
+    raw_failed = probes.get("negative_control_failed")
+    if raw_failed is None:
+        raw_failed = trial.get("negative_control_failed", False)
+    negative_control_failed = raw_failed is True
+
     return {
         "score": score,
         "decision_pass_rate": d_res["pass_rate"],
@@ -140,8 +288,11 @@ def score_trial_dual(
         "decision_usage": d_res["usage"],
         "judge_model": l_res["judge"],
         "judge_usage": l_res["usage"],
+        "judge_mode": "order_repeat_consistency",
+        "mode": "order_repeat_consistency",
         "probes": probes,
         "negative_control_score": nc_val,
+        "negative_control_failed": negative_control_failed,
         "objective_probe_gain": probe_gain,
         "compare": cmp_res,
     }
@@ -163,6 +314,8 @@ def run_ablation_cell(
     order: str | None = None,
     allowed_domain_terms=None,
     max_workers: int | None = None,
+    judge_fn=None,
+    pairwise_judge_fn=None,
 ) -> dict:
     blinding_paths: list[str] = []
     blinding_names: list[str] = []
@@ -170,9 +323,13 @@ def run_ablation_cell(
         fixture_root = Path(fixture_dir)
         if fixture_root.is_dir():
             for fp in sorted(fixture_root.rglob("*")):
-                if fp.is_file():
-                    blinding_paths.append(fp.relative_to(fixture_root).as_posix())
-                    blinding_names.append(fp.name)
+                rel = fp.relative_to(fixture_root).as_posix()
+                if any(part.startswith(".") for part in Path(rel).parts):
+                    continue
+                # Include directories (including empty benchmark/evals/rubrics
+                # dirs) so path-name blinding leakage cannot hide in a dir.
+                blinding_paths.append(rel)
+                blinding_names.append(fp.name)
     terms = allowed_domain_terms
     if terms is None:
         terms = scenario.get("allowed_domain_terms", scenario.get("allowed_terms"))
@@ -187,7 +344,9 @@ def run_ablation_cell(
             f"eval blinding violation in scenario {scenario.get('id')!r}: {blinding['reason']}"
         )
     use_scorer = scorer_fn or (
-        lambda tr: score_trial_dual(tr, scenario, model, hard_probes_fn=hard_probes_fn)
+        lambda tr: score_trial_dual(
+            tr, scenario, model, hard_probes_fn=hard_probes_fn, judge_fn=judge_fn
+        )
     )
     replicate_workers = (
         min(3, max(1, n)) if max_workers is None else max(1, int(max_workers))
@@ -229,9 +388,14 @@ def run_ablation_cell(
     summaries = autoresearch.summarize_itt_and_per_protocol(agg["trials"])
     nc_values: list[float] = []
     probe_gain = False
+    negative_control_failed = False
     for trial in agg["trials"]:
         scored = trial.get("scored") or {}
         sources = (trial, scored, trial.get("probes"), scored.get("probes"))
+        for source in sources:
+            if isinstance(source, dict) and source.get("negative_control_failed") is True:
+                negative_control_failed = True
+                break
         for source in sources:
             if not isinstance(source, dict):
                 continue
@@ -297,7 +461,10 @@ def run_ablation_cell(
         "negative_control_score": (
             round(statistics.median(nc_values), 4) if nc_values else None
         ),
+        "negative_control_failed": negative_control_failed,
         "objective_probe_gain": probe_gain,
+        "judge_mode": "pairwise_ab_ba" if pairwise_judge_fn is not None else "order_repeat_consistency",
+        "trial_answers": [t.get("final_text") for t in agg["trials"]],
         "mismatches": [
             {"rep": t["replicate"], "mm": (t.get("scored") or {}).get("compare", {}).get("mismatches")}
             for t in agg["trials"]
@@ -314,6 +481,8 @@ def run_ablation_suite(
     primary_model: str = "model/primary-a",
     max_workers: int = 3,
     hard_probes_fn=None,
+    judge_fn=None,
+    pairwise_judge_fn=None,
 ) -> dict:
     """Freeze protocol, run paired A/B B/A + C cells, write results.tsv/tombstones/raw JSON."""
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -336,6 +505,8 @@ def run_ablation_suite(
             order=order,
             allowed_domain_terms=allowed_terms,
             max_workers=max_workers,
+            judge_fn=judge_fn,
+            pairwise_judge_fn=pairwise_judge_fn,
         )
 
     def _run_scenario(sc):
@@ -391,6 +562,49 @@ def run_ablation_suite(
                 else None
             )
             paired = autoresearch.evaluate_paired_ab_ba(forward, reverse)
+            if pairwise_judge_fn is not None:
+                answers_a = list(a_ab.get("trial_answers") or [])
+                answers_b = list(b_ab.get("trial_answers") or [])
+                pair_samples = [
+                    evaluate_pairwise_ab_ba(
+                        sc.get("prompt", ""),
+                        str(ans_a),
+                        str(ans_b),
+                        pairwise_judge_fn,
+                        context=sc.get("context"),
+                    )
+                    for ans_a, ans_b in zip(answers_a, answers_b)
+                ]
+                if pair_samples:
+                    b_wins = sum(1 for item in pair_samples if item.get("promote") is True)
+                    a_wins = sum(1 for item in pair_samples if item.get("winner") == "A")
+                    flips = sum(1 for item in pair_samples if item.get("order_flip") is True)
+                    if flips:
+                        status = "TIE_ORDER_FLIP"
+                        promote = False
+                        winner = "tie"
+                    elif b_wins > a_wins:
+                        status = "CONFIRMED_B"
+                        promote = True
+                        winner = "B"
+                    elif a_wins > b_wins:
+                        status = "CONFIRMED_A"
+                        promote = False
+                        winner = "A"
+                    else:
+                        status = "TIE"
+                        promote = False
+                        winner = "tie"
+                    paired = {
+                        "mode": "pairwise_ab_ba",
+                        "status": status,
+                        "promote": promote,
+                        "winner": winner,
+                        "verbosity_bias": False,
+                        "order_flip": bool(flips),
+                        "missing_order": False,
+                        "samples": pair_samples,
+                    }
             base_cells = [a_ab] + ([a_ba] if a_ba is not None else [])
             cand_cells = [b_ab] + ([b_ba] if b_ba is not None else [])
 
@@ -418,6 +632,8 @@ def run_ablation_suite(
                 base_payload["avg_total_tokens"] = base_tokens
             if base_nc is not None:
                 base_payload["negative_control_score"] = base_nc
+            if any(cell.get("negative_control_failed") is True for cell in base_cells):
+                base_payload["negative_control_failed"] = True
             base_summaries = _merge_cell_summaries(base_cells)
             if base_summaries is not None:
                 base_payload["itt_summary"] = base_summaries["itt_summary"]
@@ -427,23 +643,44 @@ def run_ablation_suite(
             for cell in cand_cells:
                 for cid, cnt in (cell.get("criterion_failures") or {}).items():
                     merged_failures[cid] = max(merged_failures.get(cid, 0), int(cnt))
+            cand_spreads = [
+                autoresearch._parse_finite(cell.get("spread")) for cell in cand_cells
+            ]
+            cand_spread = (
+                None
+                if not cand_spreads or any(val is None for val in cand_spreads)
+                else max(cand_spreads)
+            )
+            base_out_of_sandbox = sum(
+                int(cell.get("out_of_sandbox_reads") or 0) for cell in base_cells
+            )
+            cand_out_of_sandbox = sum(
+                int(cell.get("out_of_sandbox_reads") or 0) for cell in cand_cells
+            )
+            cand_nc_failed = any(
+                cell.get("negative_control_failed") is True for cell in cand_cells
+            )
+            base_nc_failed = any(
+                cell.get("negative_control_failed") is True for cell in base_cells
+            )
             cand_payload: dict = {
                 "median_score": cand_score,
                 "bytes": cand_bytes,
-                "spread": max(float(cell.get("spread") or 0.0) for cell in cand_cells),
+                "spread": cand_spread,
                 "mode": b_ab.get("mode"),
                 "has_execution_probe": bool(
                     hard_probes_fn is not None or b_ab.get("mode") == "sandbox"
                 ),
-                "out_of_sandbox_reads": sum(
-                    int(cell.get("out_of_sandbox_reads") or 0) for cell in cand_cells
-                ),
+                "out_of_sandbox_reads": cand_out_of_sandbox,
                 "criterion_failures": merged_failures,
                 "paired_validation": paired,
+                "negative_control_failed": bool(cand_nc_failed or base_nc_failed),
                 "objective_probe_gain": any(
                     bool(cell.get("objective_probe_gain")) for cell in cand_cells
                 ),
             }
+            if protocol.get("require_negative_control") is True or protocol.get("negative_control_required") is True:
+                cand_payload["negative_control_required"] = True
             if cand_tokens is not None:
                 cand_payload["avg_total_tokens"] = cand_tokens
             if cand_nc is not None:
@@ -459,7 +696,15 @@ def run_ablation_suite(
             rc = by_key.get((sid, "C", None))
             disc = (
                 autoresearch.check_discriminative_power(
-                    {"median_score": base_score}, {"median_score": cand_score}, rc
+                    {
+                        "median_score": base_score,
+                        "out_of_sandbox_reads": base_out_of_sandbox,
+                    },
+                    {
+                        "median_score": cand_score,
+                        "out_of_sandbox_reads": cand_out_of_sandbox,
+                    },
+                    rc,
                 )
                 if rc is not None
                 else None
@@ -522,6 +767,7 @@ def run_ablation_suite(
         "total_agreed": total_agr,
         "total_ambiguous": total_amb,
         "agreement_rate": round(total_agr / total_cmp, 4) if total_cmp else 0.0,
+        "judge_mode": "pairwise_ab_ba" if pairwise_judge_fn is not None else "order_repeat_consistency",
         "verdicts": verdicts,
         "results": results,
     }

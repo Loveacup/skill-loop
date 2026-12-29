@@ -136,13 +136,37 @@ def _negative_control_value(container: dict) -> float | None:
     return None
 
 
-def _negative_control_gate(baseline: dict, candidate: dict) -> dict | None:
-    if candidate.get("negative_control_regression") is True or candidate.get("negative_control_failed") is True:
-        return {
-            "verdict": "DISCARD",
-            "tombstone_tag": "KEEP_BASE",
-            "reason": "negative_control regression flagged by candidate (KEEP_BASE)",
-        }
+def _declares_negative_control(container: dict) -> bool:
+    if not isinstance(container, dict):
+        return False
+    for key in ("negative_control_score", "negative_control", "negative_control_required"):
+        if key in container and container.get(key) is not None:
+            return True
+    for key in ("negative_control_failed", "negative_control_regression"):
+        if key in container:
+            return True
+    return False
+
+
+def _negative_control_required(baseline: dict, candidate: dict, rule: dict) -> bool:
+    for holder in (baseline, candidate, rule):
+        if not isinstance(holder, dict):
+            continue
+        for key in ("require_negative_control", "negative_control_required"):
+            if holder.get(key) is True:
+                return True
+    return False
+
+
+def _negative_control_gate(baseline: dict, candidate: dict, rule: dict | None = None) -> dict | None:
+    rule = rule or {}
+    for arm_name, arm in (("baseline", baseline), ("candidate", candidate)):
+        if arm.get("negative_control_regression") is True or arm.get("negative_control_failed") is True:
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "KEEP_BASE",
+                "reason": f"negative_control failed/regression flagged by {arm_name} (KEEP_BASE)",
+            }
     fails = candidate.get("negative_control_failures")
     if isinstance(fails, (int, float)) and not isinstance(fails, bool) and fails > 0:
         return {
@@ -152,9 +176,22 @@ def _negative_control_gate(baseline: dict, candidate: dict) -> dict | None:
         }
     cand_nc = _negative_control_value(candidate)
     base_nc = _negative_control_value(baseline)
+    required = _negative_control_required(baseline, candidate, rule)
+    declares = _declares_negative_control(baseline)
     if cand_nc is None:
+        if declares or required:
+            return {
+                "verdict": "DISCARD",
+                "tombstone_tag": "KEEP_BASE",
+                "reason": (
+                    "negative_control missing valid candidate score while "
+                    "baseline declared or protocol required a negative control (KEEP_BASE)"
+                ),
+            }
         return None
     if base_nc is None:
+        if not required and not declares:
+            return None
         base_nc = 1.0
     if cand_nc < base_nc - NEGATIVE_CONTROL_EPSILON:
         return {
@@ -185,14 +222,55 @@ def _has_objective_probe_gain(baseline: dict, candidate: dict, rule: dict) -> bo
     return False
 
 
-def _bloat_metric(baseline: dict, candidate: dict) -> tuple[str, float, float, float] | None:
-    candidates: list[tuple[str, float, float, float]] = []
-    b_bytes = _parse_finite(baseline.get("bytes"))
-    c_bytes = _parse_finite(candidate.get("bytes"))
-    if b_bytes is not None and c_bytes is not None and b_bytes > 0 and c_bytes > 0:
-        candidates.append(("bytes", c_bytes / b_bytes, b_bytes, c_bytes))
-    for key in ("tokens", "avg_total_tokens", "avg_input_tokens", "total_tokens"):
+ANSWER_LENGTH_KEYS = (
+    "avg_output_tokens",
+    "output_tokens",
+    "response_tokens",
+    "answer_tokens",
+    "avg_response_tokens",
+    "avg_answer_tokens",
+    "avg_completion_tokens",
+    "completion_tokens",
+    "avg_output_bytes",
+    "output_bytes",
+    "answer_bytes",
+    "response_bytes",
+    "avg_response_bytes",
+    "avg_answer_bytes",
+)
+
+
+def _answer_length_metric(baseline: dict, candidate: dict) -> tuple[str, float, float, float] | None:
+    for key in ANSWER_LENGTH_KEYS:
         if key in baseline and key in candidate:
+            b_val = _parse_finite(baseline.get(key))
+            c_val = _parse_finite(candidate.get(key))
+            if b_val is not None and c_val is not None and b_val > 0 and c_val > 0:
+                return (key, c_val / b_val, b_val, c_val)
+    return None
+
+
+def _bloat_metric(baseline: dict, candidate: dict) -> tuple[str, float, float, float] | None:
+    """Measure both system-byte growth and answer-length growth separately."""
+    candidates: list[tuple[str, float, float, float]] = []
+    sys_bytes = _parse_finite(candidate.get("sys_bytes"))
+    base_bytes_key = "sys_bytes" if "sys_bytes" in baseline and "sys_bytes" in candidate else "bytes"
+    b_bytes = _parse_finite(baseline.get("bytes", baseline.get("sys_bytes")))
+    c_bytes = _parse_finite(candidate.get("bytes", candidate.get("sys_bytes")))
+    if b_bytes is not None and c_bytes is not None and b_bytes > 0 and c_bytes > 0:
+        candidates.append((base_bytes_key, c_bytes / b_bytes, b_bytes, c_bytes))
+    answer_metric = _answer_length_metric(baseline, candidate)
+    if answer_metric is not None:
+        candidates.append(answer_metric)
+    for key in (
+        "tokens",
+        "avg_total_tokens",
+        "avg_output_tokens",
+        "output_tokens",
+        "avg_input_tokens",
+        "total_tokens",
+    ):
+        if key in baseline and key in candidate and (answer_metric is None or key != answer_metric[0]):
             b_val = _parse_finite(baseline.get(key))
             c_val = _parse_finite(candidate.get(key))
             if b_val is not None and c_val is not None and b_val > 0 and c_val > 0:
@@ -204,6 +282,15 @@ def _bloat_metric(baseline: dict, candidate: dict) -> tuple[str, float, float, f
 
 
 def _bloat_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
+    # Hard byte ceiling is never waived by any probe-gain exemption.
+    max_bytes = _parse_finite(rule.get("max_bytes"))
+    c_bytes_raw = _parse_finite(candidate.get("bytes", candidate.get("sys_bytes")))
+    if max_bytes is not None and c_bytes_raw is not None and c_bytes_raw > max_bytes:
+        return {
+            "verdict": "DISCARD",
+            "tombstone_tag": "NO_ENTRY",
+            "reason": f"bytes {c_bytes_raw:.0f} exceeds hard max_bytes={max_bytes:.0f}",
+        }
     metric = _bloat_metric(baseline, candidate)
     if metric is None:
         return None
@@ -219,6 +306,17 @@ def _bloat_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
         if isinstance(paired, dict) and isinstance(paired.get("verbosity_evidence"), dict)
         else None
     )
+    allow_bloat_with_probe_gain = rule.get("allow_bloat_with_probe_gain", True) is True
+    paired_confirmed = (
+        isinstance(paired, dict)
+        and paired.get("promote") is True
+        and paired.get("verbosity_bias") is not True
+    )
+    if probe_gain and paired_confirmed and allow_bloat_with_probe_gain:
+        # Answer/system growth justified by an objective probe gain and a
+        # paired A/B B/A confirmation without systematic verbosity bias is
+        # exempt; the hard max_bytes ceiling above still applies.
+        return None
     if paired_evidence is not None:
         # Defer to the paired multi-outcome systematic verdict rather than
         # re-labeling an aggregate ratio from a single anomalous outcome.
@@ -284,7 +382,7 @@ def _common_keep_base_gates(baseline: dict, candidate: dict, rule: dict) -> dict
     paired = _paired_validation_gate(candidate, rule)
     if paired is not None:
         return paired
-    neg = _negative_control_gate(baseline, candidate)
+    neg = _negative_control_gate(baseline, candidate, rule)
     if neg is not None:
         return neg
     return _bloat_gate(baseline, candidate, rule)
@@ -715,7 +813,9 @@ def _attrition_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
     pp_verdict = _decide_ratchet_core(base_pp, cand_pp, rule)
     itt_promotes = itt_verdict.get("verdict") == "KEEP"
     pp_promotes = pp_verdict.get("verdict") == "KEEP"
-    fail_closed = itt_promotes != pp_promotes
+    # Any arm attrition requires double KEEP: ITT and per-protocol must both
+    # keep. Double rejection must never fall back to the raw median score.
+    fail_closed = not (itt_promotes and pp_promotes)
     base_tag = ""
     if base_info and base_info["has_attrition"]:
         base_tag = (
@@ -728,8 +828,12 @@ def _attrition_gate(baseline: dict, candidate: dict, rule: dict) -> dict | None:
     )
     reason = ""
     if fail_closed:
+        if not itt_promotes and not pp_promotes:
+            flip = "both ITT and per-protocol reject (double rejection; no median fallback)"
+        else:
+            flip = "dropout/non-adherence can flip promotion"
         reason = (
-            f"dropout/non-adherence can flip promotion: {base_tag}{cand_tag}: "
+            f"{flip}: {base_tag}{cand_tag}: "
             f"itt_summary baseline={b_itt_score} candidate={c_itt_score} -> {itt_verdict.get('verdict')}; "
             f"per_protocol_summary baseline={b_pp_score} candidate={c_pp_score} "
             f"(n_completed={c_n_completed}) -> {pp_verdict.get('verdict')}; fail closed"
@@ -755,13 +859,16 @@ def decide_ratchet(baseline: dict, candidate: dict, rule: dict) -> dict:
             "itt_summary": attrition["itt_summary"],
             "per_protocol_summary": attrition["per_protocol_summary"],
             "attrition": attrition,
+            "verbosity_bias": False,
+            "significant_bloat": False,
         }
-    result = _decide_ratchet_core(baseline, candidate, rule)
+    result = dict(_decide_ratchet_core(baseline, candidate, rule))
     if attrition is not None:
-        result = dict(result)
         result["itt_summary"] = attrition["itt_summary"]
         result["per_protocol_summary"] = attrition["per_protocol_summary"]
         result["attrition"] = attrition
+    result.setdefault("verbosity_bias", False)
+    result.setdefault("significant_bloat", False)
     return result
 
 
@@ -820,12 +927,21 @@ def _make_verbosity_sample(winner_item: object, loser_item: object, probe_gain: 
         "tokens_ratio": None,
         "probe_gain": bool(probe_gain or _arm_probe_gain(winner_item, loser_item)),
     }
-    w_bytes = _arm_metric(winner_item, ("sys_bytes", "bytes"))
-    l_bytes = _arm_metric(loser_item, ("sys_bytes", "bytes"))
+    # Prefer answer-length metrics when present; fall back to legacy byte/token
+    # fields for backwards compatibility. System-byte growth is tracked
+    # separately by _bloat_gate.
+    w_bytes = _arm_metric(winner_item, ("avg_output_bytes", "output_bytes", "answer_bytes", "sys_bytes", "bytes"))
+    l_bytes = _arm_metric(loser_item, ("avg_output_bytes", "output_bytes", "answer_bytes", "sys_bytes", "bytes"))
     if w_bytes is not None and l_bytes is not None and w_bytes > 0 and l_bytes > 0:
         sample["bytes_ratio"] = w_bytes / l_bytes
-    w_tokens = _arm_metric(winner_item, ("avg_total_tokens", "tokens", "avg_input_tokens", "total_tokens"))
-    l_tokens = _arm_metric(loser_item, ("avg_total_tokens", "tokens", "avg_input_tokens", "total_tokens"))
+    w_tokens = _arm_metric(
+        winner_item,
+        ("avg_output_tokens", "output_tokens", "response_tokens", "avg_total_tokens", "tokens", "avg_input_tokens", "total_tokens"),
+    )
+    l_tokens = _arm_metric(
+        loser_item,
+        ("avg_output_tokens", "output_tokens", "response_tokens", "avg_total_tokens", "tokens", "avg_input_tokens", "total_tokens"),
+    )
     if w_tokens is not None and l_tokens is not None and w_tokens > 0 and l_tokens > 0:
         sample["tokens_ratio"] = w_tokens / l_tokens
     return sample

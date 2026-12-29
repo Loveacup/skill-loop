@@ -23,18 +23,52 @@ BRANCH_RE = re.compile(r"\b(?:branch|ref)[:=]\s*[A-Za-z0-9._/\-]+\b", re.IGNOREC
 EVAL_BLINDING_TERMS = frozenset(
     {
         "eval",
+        "evals",
+        "evaluate",
+        "evaluation",
+        "evaluations",
         "test",
+        "tests",
+        "testing",
         "judge",
+        "judging",
         "experiment",
+        "experiments",
         "rubric",
+        "rubrics",
         "score",
+        "scoring",
         "compare",
+        "comparison",
+        "comparisons",
         "benchmark",
+        "benchmarks",
         "candidate",
+        "candidates",
         "arena",
+        "ablation",
+        "ablations",
+        # Chinese evaluation / benchmark leakage terms (substring matched).
+        "\u76f2\u8bc4",
+        "\u6d88\u878d\u8bc4\u6d4b",
+        "\u6d88\u878d\u5b9e\u9a8c",
+        "\u5019\u9009\u65b9\u6848",
+        "\u88c1\u5224\u6253\u5206",
+        "\u8bc4\u5206\u6807\u51c6",
     }
 )
+# Exact English-looking words above are matched as whole tokens, except the
+# inflections explicitly listed.  Keep "evaluate" out of leakage triggers so
+# ordinary domain prose ("evaluate clarity") stays clean; "evaluation" and
+# "evaluations" remain listed separately.
+EVAL_BLINDING_TERMS = frozenset(t for t in EVAL_BLINDING_TERMS if t != "evaluate")
 _WORD_TOKEN_RE = re.compile(r"[A-Za-z0-9]+")
+CONVENTIONAL_TEST_DIRS = frozenset({"tests", "test", "__tests__"})
+TEST_FILE_RE = re.compile(
+    r"^(?:test_.*|.*_test)\.(?:py|js|jsx|ts|tsx|mjs|cjs|rs|go|java|rb|sh|bash)$",
+    re.IGNORECASE,
+)
+_TEST_TOKEN_RE = re.compile(r"(?i)(?:^|(?<=[_\-.]))tests?(?=$|[_\-.])")
 _PROMPT_FILE_RE = re.compile(
     r"(?<![A-Za-z0-9_./-])(?:[A-Za-z0-9_.-]+[/\\])*[A-Za-z0-9_.-]+"
     r"\.(?:md|txt|json|py|ya?ml|toml|id|rst|csv|tsv|sh|js|ts|html|css|sql)"
@@ -326,6 +360,122 @@ def _extract_pattern_command_candidates(cmd: str, args: list[str]) -> list[str]:
     return out
 
 
+_SHELL_READ_COMMANDS = frozenset({"cat", "head", "tail", "less", "more", "nl"})
+
+
+def _extract_shell_read_paths(command: str) -> list[str]:
+    """Extract file operands read by cat/head/tail/less/nl/sed (relative allowed)."""
+    if not command:
+        return []
+    tokens = _tokenize_shell(command)
+    commands: list[tuple[list[str], list[str]]] = []
+    words: list[str] = []
+    redirs: list[str] = []
+    i = 0
+    while i < len(tokens):
+        kind, val = tokens[i]
+        if kind == "word":
+            words.append(val)
+            i += 1
+            continue
+        if val in _SHELL_REDIR_OPS:
+            if i + 1 < len(tokens) and tokens[i + 1][0] == "word":
+                redirs.append(tokens[i + 1][1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if words or redirs:
+            commands.append((words, redirs))
+            words, redirs = [], []
+        i += 1
+    if words or redirs:
+        commands.append((words, redirs))
+
+    out: list[str] = []
+    for raw_words, _ in commands:
+        words = list(raw_words)
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words.pop(0)
+        if not words:
+            continue
+        cmd = os.path.basename(words[0]).lower()
+        args = words[1:]
+        if cmd in _SHELL_EXEC_COMMANDS:
+            for j, arg in enumerate(args):
+                is_c_flag = arg == "-c" or (
+                    arg.startswith("-") and not arg.startswith("--") and "c" in arg[1:]
+                )
+                if is_c_flag and j + 1 < len(args):
+                    out.extend(_extract_shell_read_paths(args[j + 1]))
+                    break
+            continue
+        if cmd in _SHELL_READ_COMMANDS:
+            end_opts = False
+            j = 0
+            while j < len(args):
+                a = args[j]
+                if not end_opts and a == "--":
+                    end_opts = True
+                    j += 1
+                    continue
+                if not end_opts and a.startswith("-") and a != "-":
+                    # Options with a separate value for head/tail/nl.
+                    if cmd in ("head", "tail") and a in ("-n", "-c") and j + 1 < len(args):
+                        j += 2
+                        continue
+                    if cmd == "nl" and a in ("-b", "-d", "-f", "-h", "-i", "-l", "-n", "-s", "-v", "-w") and j + 1 < len(args):
+                        j += 2
+                        continue
+                    j += 1
+                    continue
+                if a and a != "-" and not URL_PREFIX_RE.match(a):
+                    out.append(a)
+                j += 1
+            continue
+        if cmd == "sed":
+            end_opts = False
+            script_seen = False
+            j = 0
+            while j < len(args):
+                a = args[j]
+                if not end_opts and a == "--":
+                    end_opts = True
+                    j += 1
+                    continue
+                if not end_opts and a.startswith("-") and a != "-":
+                    if a in ("-e", "--expression"):
+                        script_seen = True
+                        j += 2
+                        continue
+                    if a.startswith("--expression="):
+                        script_seen = True
+                        j += 1
+                        continue
+                    if a in ("-f", "--file"):
+                        if j + 1 < len(args):
+                            out.append(args[j + 1])
+                        script_seen = True
+                        j += 2
+                        continue
+                    if a.startswith("--file="):
+                        out.append(a.split("=", 1)[1])
+                        script_seen = True
+                        j += 1
+                        continue
+                    j += 1
+                    continue
+                if not script_seen:
+                    script_seen = True
+                    j += 1
+                    continue
+                if a and a != "-" and not URL_PREFIX_RE.match(a):
+                    out.append(a)
+                j += 1
+            continue
+    return out
+
+
 def _extract_shell_path_candidates(command: str) -> list[str]:
     """Extract path-like tokens from shell commands via a quote-aware token state machine."""
     if not command:
@@ -460,6 +610,43 @@ def _prepare_allowed_domain_terms(allowed_domain_terms: object) -> tuple[set[str
     return allowed_tokens, allowed_paths, allowed_basenames, sorted(set(raw_terms))
 
 
+def _mask_conventional_test_path(value: str) -> str:
+    """Mask only conventional tests/ dirs and test_*.py filename markers.
+
+    Other tokens in the same path (e.g. ``tests/ablation_evals.py``) remain
+    visible so real eval/benchmark leakage is still caught.
+    """
+    parts = value.replace("\\", "/").split("/")
+    kept: list[str] = []
+    for part in parts:
+        low = part.lower()
+        if low in CONVENTIONAL_TEST_DIRS:
+            continue
+        if TEST_FILE_RE.match(part):
+            kept.append(_TEST_TOKEN_RE.sub("", part))
+        else:
+            kept.append(part)
+    return "/".join(kept)
+
+
+def _looks_like_own_skill_document(text: str) -> bool:
+    """Frontmatter-declared SKILL.md docs are own-skill docs, not candidate prompts."""
+    if not isinstance(text, str):
+        return False
+    lines = text.lstrip("\ufeff").splitlines()
+    if not lines or lines[0].strip() != "---":
+        return False
+    saw_name = saw_desc = False
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return saw_name and saw_desc
+        if line.startswith("name:"):
+            saw_name = bool(line.split(":", 1)[1].strip())
+        elif line.startswith("description:"):
+            saw_desc = bool(line.split(":", 1)[1].strip())
+    return False
+
+
 def _scan_blinding_text(
     value: object,
     *,
@@ -470,6 +657,7 @@ def _scan_blinding_text(
     allowed_basenames: set[str],
     allow_path_exemption: bool,
     violations: list[dict],
+    mask_conventional_tests: bool = False,
 ) -> None:
     text = str(value or "")
     if not text.strip():
@@ -483,12 +671,27 @@ def _scan_blinding_text(
             return
         if field == "filename" and "/" not in key and key in allowed_basenames:
             return
+    scan_text = (
+        _mask_conventional_test_path(normalized)
+        if mask_conventional_tests
+        else normalized
+    )
+    if not scan_text.strip():
+        return
     seen_terms: set[str] = set()
-    for match in _WORD_TOKEN_RE.finditer(normalized):
+    for match in _WORD_TOKEN_RE.finditer(scan_text):
         token = match.group(0).lower()
         if token in forbidden and token not in allowed_tokens and token not in seen_terms:
             seen_terms.add(token)
             violations.append({"field": field, "term": token, "value": text})
+    for term in sorted(forbidden):
+        if not any(ord(ch) > 127 for ch in term):
+            continue
+        if term in allowed_tokens or term in seen_terms:
+            continue
+        if term in scan_text:
+            seen_terms.add(term)
+            violations.append({"field": field, "term": term, "value": text})
 
 
 def check_eval_blinding(
@@ -520,10 +723,14 @@ def check_eval_blinding(
     )
     filename_values = _normalize_term_input(filenames)
     prompt_values: list[str] = []
+    skipped_skill_docs = 0
     for item in (prompt, candidate_prompt):
         if isinstance(item, str):
             if item.strip():
-                prompt_values.append(item)
+                if _looks_like_own_skill_document(item):
+                    skipped_skill_docs += 1
+                else:
+                    prompt_values.append(item)
         elif item is not None:
             prompt_values.append(str(item))
 
@@ -538,6 +745,7 @@ def check_eval_blinding(
             allowed_basenames=allowed_basenames,
             allow_path_exemption=True,
             violations=violations,
+            mask_conventional_tests=True,
         )
     for value in filename_values:
         _scan_blinding_text(
@@ -549,6 +757,7 @@ def check_eval_blinding(
             allowed_basenames=allowed_basenames,
             allow_path_exemption=True,
             violations=violations,
+            mask_conventional_tests=True,
         )
     for value in prompt_values:
         _scan_blinding_text(
@@ -574,6 +783,7 @@ def check_eval_blinding(
             "paths": len(path_values),
             "filenames": len(filename_values),
             "prompts": len(prompt_values),
+            "own_skill_docs_skipped": skipped_skill_docs,
         },
         "reason": (
             ""
@@ -677,6 +887,7 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
                 norm, escaped = _classify_path(str(raw_p), sandbox_root)
                 if norm:
                     entry["opened_path"] = norm
+                    entry["opened_paths"] = [norm]
                     if escaped:
                         out_of_sandbox_files.add(norm)
             elif tname in ("grep", "find", "ls"):
@@ -699,6 +910,17 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
                         search_targets.append(f"{tname}:{norm}")
                         if escaped:
                             out_of_sandbox_files.add(norm)
+                shell_read_paths: list[str] = []
+                for cand in _extract_shell_read_paths(shell_cmd):
+                    norm, escaped = _classify_path(cand, sandbox_root)
+                    if not norm:
+                        continue
+                    shell_read_paths.append(norm)
+                    search_targets.append(f"{tname}:{norm}")
+                    if escaped:
+                        out_of_sandbox_files.add(norm)
+                if shell_read_paths:
+                    entry["opened_paths"] = sorted(set(shell_read_paths))
         elif ev_type == "tool_execution_end":
             cid = str(ev.get("toolCallId") or "")
             is_err = bool(ev.get("isError"))
@@ -706,8 +928,9 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
                 entry = tool_calls_by_id[cid]
                 entry["isError"] = is_err
                 entry["ended"] = True
-                if entry.get("opened_path") and not is_err:
-                    opened_files.add(entry["opened_path"])
+                if not is_err:
+                    for norm in entry.get("opened_paths") or []:
+                        opened_files.add(norm)
             if is_err:
                 result = ev.get("result") or {}
                 txt = _extract_text_blocks(result.get("content")) if isinstance(result, dict) else str(result)
@@ -725,9 +948,10 @@ def parse_pi_transcript(stdout: str, sandbox_root: Path | None = None) -> dict:
     final_text = assistant_texts[-1] if assistant_texts else ""
     tool_calls = [tool_calls_by_id[cid] for cid in tool_call_order]
     opened_files = {
-        entry["opened_path"]
+        norm
         for entry in tool_calls_by_id.values()
-        if entry.get("opened_path") and entry.get("ended") and not entry.get("isError")
+        if entry.get("ended") and not entry.get("isError")
+        for norm in (entry.get("opened_paths") or [])
     }
     in_prompt_only = sorted(prompt_files - opened_files)
 
@@ -807,6 +1031,20 @@ def strip_blinded_text(text: str) -> str:
     cleaned = BRANCH_RE.sub("[BRANCH_STRIPPED]", cleaned)
     cleaned = SHA_RE.sub("[SHA_STRIPPED]", cleaned)
     return cleaned
+
+
+def collect_visible_workspace_paths(root_dir: Path) -> list[str]:
+    """Return every visible file AND directory path (including empty dirs)."""
+    root = Path(root_dir)
+    out: list[str] = []
+    if not root.is_dir():
+        return out
+    for p in sorted(root.rglob("*")):
+        rel = p.relative_to(root).as_posix()
+        if any(part.startswith(".") for part in Path(rel).parts):
+            continue
+        out.append(rel)
+    return out
 
 
 def emit_workspace_manifest(
