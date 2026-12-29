@@ -4043,6 +4043,66 @@ class TestSkillLoopEngine(unittest.TestCase):
         )
         self.assertEqual(out_zero_complete["verdicts"]["S"]["ratchet"]["verdict"], "KEEP")
 
+        # Explicit negative_control_signal=True with no score: only one of
+        # the 1st/4th/7th/10th trials returns a trials count or sequence, and
+        # every other trial {}, is still real evidence. Both arms must be
+        # marked missing_evidence and the candidate DISCARD instead of
+        # averaging the absent scores into a KEEP.
+        for signal_idx in (0, 3, 6, 9):
+            for signal_value in (1, [0]):
+                counter_signal = {"n": 0}
+
+                def explicit_signal(
+                    _t,
+                    signal_idx=signal_idx,
+                    signal_value=signal_value,
+                    counter_signal=counter_signal,
+                ):
+                    idx = counter_signal["n"]
+                    counter_signal["n"] += 1
+                    if idx == signal_idx:
+                        return {"negative_control_trials": signal_value}
+                    return {}
+
+                with patch.object(
+                    runner.autoresearch,
+                    "decide_ratchet",
+                    wraps=runner.autoresearch.decide_ratchet,
+                ) as decide_spy:
+                    out_signal, _ = run_case(
+                        require_nc=False,
+                        probes_fn=explicit_signal,
+                    )
+                case_label = (signal_idx, signal_value)
+                verdict_signal = out_signal["verdicts"]["S"]["ratchet"]
+                self.assertEqual(
+                    (verdict_signal["verdict"], verdict_signal["tombstone_tag"]),
+                    ("DISCARD", "KEEP_BASE"),
+                    case_label,
+                )
+                self.assertIn("negative_control", verdict_signal["reason"], case_label)
+                self.assertEqual(len(decide_spy.call_args_list), 1, case_label)
+                base_payload, cand_payload, _rule = decide_spy.call_args.args
+                self.assertIs(
+                    base_payload.get("negative_control_missing_evidence"),
+                    True,
+                    (case_label, "baseline"),
+                )
+                self.assertIs(
+                    cand_payload.get("negative_control_missing_evidence"),
+                    True,
+                    (case_label, "candidate"),
+                )
+                self.assertEqual(len(out_signal["results"]), 4, case_label)
+                for cell in out_signal["results"]:
+                    self.assertFalse(cell["negative_control_complete"], case_label)
+                    self.assertEqual(cell["negative_control_valid_trials"], 0, case_label)
+                self.assertEqual(
+                    sum(1 for cell in out_signal["results"] if cell["negative_control_signal"]),
+                    1,
+                    case_label,
+                )
+
         # Failure signal alone triggers the effective requirement and DISCARD,
         # even without an explicit protocol flag or other scores.
         for probes in (

@@ -333,6 +333,8 @@ def _has_real_negative_control_signal(container) -> bool:
     """Distinguish real negative-control evidence from empty internal placeholders."""
     if not isinstance(container, dict):
         return False
+    if container.get("negative_control_signal") is True:
+        return True
     for key in ("negative_control_score", "negative_control"):
         if key in container and _raw_negative_control_score_present(container.get(key)):
             return True
