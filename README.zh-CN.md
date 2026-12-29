@@ -21,7 +21,7 @@
 
 - **入口、偏好与通道模块**（[modules/soul.md](modules/soul.md)、[modules/memory.md](modules/memory.md)、[modules/automation.md](modules/automation.md)、[modules/skill.md](modules/skill.md)）：原子 `0444` 编译入口锁覆写宿主自改提示；受众分型的成人决策与青少年陪伴隔离；三层上下文与通道薄壳，含历史可读性、附件上限、自动投递资格与多应用澄清；每周 `(trigger_context, calibrated_proportion, stop_boundary)` 偏好蒸馏，配零模型绝对化词 lint、安全反例与 `>=10%` L1 余量；分层跨席路由、闭箱消费自愈、故障闭锁 IPC 与 `Decimal` 增量状态锚；`--mounted` 与 `--all-catalog` 范围界定及同篇清退（Same-Doc Supersession Sweep）。
 - **因果图 `2.5`**（[graph.json](graph.json)）：新增 4 个 `INV` 根因与 4 个守卫，达到 `14/14` 结构根因覆盖（仅守卫/测试边映射；不代表宿主锁、审批、TTL 或孤儿锁行为的运行时证明），并配 [engine/test_engine.py](engine/test_engine.py) 中的 v2.5 离线契约测试。
-- **便携英文公共树**（[SKILL.md](SKILL.md)、[CHANGELOG.md](CHANGELOG.md)）：`SKILL.md` 版本 `2.5.0` 且 `<=6000 B`；全部公开文档均为便携英文，不含宿主路径或租户标识。
+- **根 README 双语、其余英文**（[README.md](README.md)、[README.zh-CN.md](README.zh-CN.md)、[SKILL.md](SKILL.md)、[CHANGELOG.md](CHANGELOG.md)）：根目录 README 双语（英文正本与中文镜像）；其余公开文档均为便携英文，不含宿主路径或租户标识；`SKILL.md` 版本 `2.5.0` 且 `<=6000 B`。
 
 ### `v2.4.0` 基础契约
 

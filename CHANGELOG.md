@@ -14,7 +14,7 @@ All notable changes to `skill-loop` are documented in this file.
 - `graph.json`: schema `2.5` adds four `INV` root causes and four guards (`14/14` structural coverage via `prevented_by`/`verified_by` edges, structural mapping only, not runtime proof of host locks or agent behavior), paired with real offline contract tests in `engine/test_engine.py`.
 - `references/methodology-loop.md`: documents the v2.5 failure classes and paired structural-vs-runtime verification boundary.
 - `SKILL.md`: version `2.5.0`, `<=6000 B`; `engine/test_engine.py`: v2.5 module-contract, graph-edge, and byte-budget regression tests.
-- `README.md`: English-only portable public tree refreshed for `v2.5.0`; removed the non-English translated README to satisfy the pure portable English public-tree requirement.
+- `README.md`: root README pair refreshed for `v2.5.0` as bilingual docs (`README.md` English with `README.zh-CN.md` Chinese mirror); all other public docs remain portable English.
 
 ## [2.4.2] - 2026-12-29
 
