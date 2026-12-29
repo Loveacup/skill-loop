@@ -322,53 +322,54 @@ def run_ablation_suite(
     if tsv_path.exists():
         tsv_path.unlink()
 
-    jobs_ab = []
-    jobs_ba = []
-    jobs_other = []
-    for sc in scenarios:
+    def _run_cell(sc, cond, prompt_text, order, allowed_terms):
+        return run_ablation_cell(
+            sc,
+            cond,
+            prompt_text,
+            model=primary_model,
+            n=int(protocol.get("replicates_per_cell", 3)),
+            fixture_dir=sc.get("fixture_dir"),
+            tools=sc.get("tools", "read,ls,find,grep"),
+            timeout=int(sc.get("timeout", 180)),
+            hard_probes_fn=hard_probes_fn,
+            order=order,
+            allowed_domain_terms=allowed_terms,
+            max_workers=max_workers,
+        )
+
+    def _run_scenario(sc):
+        # Preserve the same-arm replicate pool, but complete and score each
+        # cell in strict AB (A then B) followed by BA (B then A) order so a
+        # slow arm cannot reorder judge observation when scenarios run default
+        # concurrency.
         allowed_terms = sc.get("allowed_domain_terms", protocol.get("allowed_domain_terms"))
         conditions = sc["conditions"]
+        out = []
         for cond in ("A", "B"):
             if cond in conditions:
-                jobs_ab.append((sc, cond, conditions[cond], "AB", allowed_terms))
+                out.append(_run_cell(sc, cond, conditions[cond], "AB", allowed_terms))
         for cond in ("B", "A"):
             if cond in conditions:
-                jobs_ba.append((sc, cond, conditions[cond], "BA", allowed_terms))
+                out.append(_run_cell(sc, cond, conditions[cond], "BA", allowed_terms))
         for cond, prompt_text in conditions.items():
             if cond not in ("A", "B"):
-                jobs_other.append((sc, cond, prompt_text, None, allowed_terms))
+                out.append(_run_cell(sc, cond, prompt_text, None, allowed_terms))
+        return out
 
-    def _run_jobs(job_list):
-        if not job_list:
-            return []
-        def _call(job):
-            sc, cond, prompt_text, order, allowed_terms = job
-            return run_ablation_cell(
-                sc,
-                cond,
-                prompt_text,
-                model=primary_model,
-                n=int(protocol.get("replicates_per_cell", 3)),
-                fixture_dir=sc.get("fixture_dir"),
-                tools=sc.get("tools", "read,ls,find,grep"),
-                timeout=int(sc.get("timeout", 180)),
-                hard_probes_fn=hard_probes_fn,
-                order=order,
-                allowed_domain_terms=allowed_terms,
-                max_workers=max_workers,
-            )
-        if max_workers <= 1:
-            return [_call(job) for job in job_list]
-        with ThreadPoolExecutor(max_workers=min(max_workers, len(job_list))) as ex:
-            futs = [ex.submit(_call, job) for job in job_list]
-            return [fut.result() for fut in futs]
-
-    # Real comparison entry: execute and score the complete AB pass first, then
-    # the complete BA pass (reverse arm order), so order bias is observable.
+    # Real comparison entry: per scenario execute and score AB then BA in
+    # order; different scenarios may still run concurrently in independent
+    # outer slots and never wait on one another's replicate pools.
     results: list[dict] = []
-    results.extend(_run_jobs(jobs_ab))
-    results.extend(_run_jobs(jobs_ba))
-    results.extend(_run_jobs(jobs_other))
+    workers = max(1, int(max_workers))
+    if workers <= 1 or len(scenarios) <= 1:
+        for sc in scenarios:
+            results.extend(_run_scenario(sc))
+    else:
+        with ThreadPoolExecutor(max_workers=min(workers, len(scenarios))) as ex:
+            futs = [ex.submit(_run_scenario, sc) for sc in scenarios]
+            for fut in futs:
+                results.extend(fut.result())
 
     results.sort(key=lambda r: (r["scenario"], r["cond"], r.get("order") or ""))
     by_key = {(r["scenario"], r["cond"], r.get("order")): r for r in results}

@@ -10,6 +10,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 import urllib.error
@@ -3099,6 +3101,271 @@ class TestSkillLoopEngine(unittest.TestCase):
             self.assertRegex(
                 data.decode("utf-8"), r"(?m)^version: 2\.6\.0\r?$"
             )
+
+
+    def test_v26_default_parallel_order_preservation_and_concurrency(self):
+        # Positional judge: first 3 calls prefer B, next 3 prefer A, repeating.
+        # A slow arm must not reorder per-scenario completion/scoring: the
+        # default max_workers=3 path must match serial AAABBBBBBAAA and tie.
+        def run_with_positional(max_workers_label, **opts):
+            calls: list[str] = []
+            scored: list[str] = []
+            active = {"now": 0, "peak": 0}
+            lock = threading.Lock()
+
+            def trial(**kw):
+                s = kw["system_prompt"]
+                with lock:
+                    active["now"] += 1
+                    active["peak"] = max(active["peak"], active["now"])
+                if s == "A":
+                    time.sleep(0.06)
+                calls.append(s)
+                with lock:
+                    active["now"] -= 1
+                return dict(
+                    final_text=s,
+                    opened_files=[],
+                    usage=dict(input=1, totalTokens=10),
+                )
+
+            def positional(state, criteria):
+                scored.append(state["candidate_answer"])
+                prefer = "B" if (len(scored) - 1) % 6 < 3 else "A"
+                yes = 1 if prefer == "B" else 0
+                return dict(
+                    judge="stub",
+                    pass_rate=yes,
+                    usage={},
+                    per_criterion={"x": {"verdict": "YES" if yes else "NO"}},
+                )
+
+            def cross(**kw):
+                prefer = "B" if (len(scored) - 1) % 6 < 3 else "A"
+                yes = 1 if prefer == "B" else 0
+                return dict(
+                    judge="stub",
+                    usage={},
+                    pass_rate=yes,
+                    per_criterion={"x": {"verdict": "YES" if yes else "NO"}},
+                )
+
+            sc = dict(
+                id="S",
+                context="do",
+                criteria=["x"],
+                prompt="do",
+                mode="sandbox",
+                conditions={"A": "A", "B": "B"},
+            )
+            with tempfile.TemporaryDirectory() as td, \
+                 patch.object(harness, "run_pi_trial", side_effect=trial), \
+                 patch.object(harness, "get_allowed_models", return_value={"model/primary-a"}), \
+                 patch.object(decision_judge, "score_with_group_decision", side_effect=positional), \
+                 patch.object(decision_judge, "score_with_cross_llm_atomic", side_effect=cross):
+                out = runner.run_ablation_suite(
+                    [sc],
+                    {"replicates_per_cell": 3},
+                    Path(td),
+                    hard_probes_fn=lambda t: {
+                        "negative_control_score": 1,
+                        "objective_probe_gain": True,
+                    },
+                    **opts,
+                )
+            return out, "".join(calls), "".join(scored), active["peak"]
+
+        out_parallel, calls_parallel, scored_parallel, peak_parallel = run_with_positional(
+            "default"
+        )
+        self.assertEqual(calls_parallel, "AAABBBBBBAAA")
+        self.assertEqual(scored_parallel, "AAABBBBBBAAA")
+        self.assertGreaterEqual(peak_parallel, 2)
+        pv = out_parallel["verdicts"]["S"]["paired_validation"]
+        self.assertEqual(pv["status"], "TIE_ORDER_FLIP")
+        self.assertEqual(pv["winner"], "tie")
+        self.assertFalse(pv["promote"])
+        self.assertEqual(
+            out_parallel["verdicts"]["S"]["ratchet"]["tombstone_tag"], "KEEP_BASE"
+        )
+
+        out_serial, calls_serial, scored_serial, peak_serial = run_with_positional(
+            "serial", max_workers=1
+        )
+        self.assertEqual(calls_serial, "AAABBBBBBAAA")
+        self.assertEqual(scored_serial, "AAABBBBBBAAA")
+        self.assertEqual(peak_serial, 1)
+        self.assertEqual(
+            out_serial["verdicts"]["S"]["paired_validation"]["status"],
+            "TIE_ORDER_FLIP",
+        )
+        self.assertEqual(
+            out_serial["verdicts"]["S"]["ratchet"]["tombstone_tag"], "KEEP_BASE"
+        )
+
+        # Different scenarios still run concurrently under default workers.
+        started = {"S1": threading.Event(), "S2": threading.Event()}
+        both = []
+        lock = threading.Lock()
+
+        def scenario_trial(**kw):
+            text = kw["system_prompt"]
+            tag = "S1" if text.startswith("s1") else "S2"
+            other = "S2" if tag == "S1" else "S1"
+            with lock:
+                first = not started[tag].is_set()
+                if first:
+                    started[tag].set()
+            if first:
+                both.append(started[other].wait(0.5))
+            return dict(
+                final_text=text,
+                opened_files=[],
+                usage=dict(input=1, totalTokens=10),
+            )
+
+        def flat_judge(state, criteria):
+            return dict(
+                judge="stub",
+                pass_rate=1.0,
+                usage={},
+                per_criterion={"x": {"verdict": "YES"}},
+            )
+
+        def flat_cross(**kw):
+            return dict(
+                judge="stub",
+                usage={},
+                pass_rate=1.0,
+                per_criterion={"x": {"verdict": "YES"}},
+            )
+
+        scs = [
+            dict(
+                id="S1",
+                context="do",
+                criteria=["x"],
+                prompt="do",
+                mode="sandbox",
+                conditions={"A": "s1a", "B": "s1b"},
+            ),
+            dict(
+                id="S2",
+                context="do",
+                criteria=["x"],
+                prompt="do",
+                mode="sandbox",
+                conditions={"A": "s2a", "B": "s2b"},
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(harness, "run_pi_trial", side_effect=scenario_trial), \
+             patch.object(harness, "get_allowed_models", return_value={"model/primary-a"}), \
+             patch.object(decision_judge, "score_with_group_decision", side_effect=flat_judge), \
+             patch.object(decision_judge, "score_with_cross_llm_atomic", side_effect=flat_cross):
+            out_scs = runner.run_ablation_suite(
+                scs,
+                {"replicates_per_cell": 1},
+                Path(td),
+                max_workers=3,
+                hard_probes_fn=lambda t: {"negative_control_score": 1},
+            )
+        self.assertEqual(len(out_scs["results"]), 8)
+        self.assertTrue(len(both) >= 2 and all(both))
+
+    def test_v26_timeout_streams_both_directions_and_fail_closed(self):
+        sc = dict(
+            id="S",
+            context="do",
+            criteria=["x"],
+            prompt="do",
+            mode="sandbox",
+            conditions={"A": "A", "B": "B"},
+        )
+        cases = [
+            (b"progress", b"HTTP 429 rate limit"),
+            (b"HTTP 429 rate limit", b"progress"),
+            ("progress", "HTTP 403 forbidden"),
+            ("quota exceeded", "progress"),
+            (b"progress", b"unauthorized"),
+            (b"progress", "quota exceeded"),
+        ]
+        for out_stream, err_stream in cases:
+            calls = {"n": 0}
+
+            def signal_trial(**kw):
+                calls["n"] += 1
+                raise subprocess.TimeoutExpired(
+                    "stub", 1, output=out_stream, stderr=err_stream
+                )
+
+            with tempfile.TemporaryDirectory() as td, \
+                 patch.object(harness, "run_pi_trial", side_effect=signal_trial), \
+                 patch.object(harness, "get_allowed_models", return_value={"model/primary-a"}):
+                with self.assertRaises(decision_judge.AuthorizedModelError):
+                    runner.run_ablation_suite(
+                        [sc],
+                        {"replicates_per_cell": 3},
+                        Path(td),
+                        max_workers=1,
+                        hard_probes_fn=lambda t: {"negative_control_score": 1},
+                    )
+            self.assertEqual(calls["n"], 1, (out_stream, err_stream))
+
+        # Ordinary timeout without auth/quota signals still keeps the allocated
+        # ITT slot and reports ITT before per-protocol.
+        calls = {"n": 0}
+
+        def ordinary_timeout(**kw):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise subprocess.TimeoutExpired(
+                    "stub", 1, output=b"still working", stderr=b"progress"
+                )
+            return dict(
+                final_text=kw["system_prompt"],
+                opened_files=[],
+                usage=dict(input=1, totalTokens=10),
+            )
+
+        def flat_judge(state, criteria):
+            return dict(
+                judge="stub",
+                pass_rate=1.0,
+                usage={},
+                per_criterion={"x": {"verdict": "YES"}},
+            )
+
+        def flat_cross(**kw):
+            return dict(
+                judge="stub",
+                usage={},
+                pass_rate=1.0,
+                per_criterion={"x": {"verdict": "YES"}},
+            )
+
+        with tempfile.TemporaryDirectory() as td, \
+             patch.object(harness, "run_pi_trial", side_effect=ordinary_timeout), \
+             patch.object(harness, "get_allowed_models", return_value={"model/primary-a"}), \
+             patch.object(decision_judge, "score_with_group_decision", side_effect=flat_judge), \
+             patch.object(decision_judge, "score_with_cross_llm_atomic", side_effect=flat_cross):
+            out = runner.run_ablation_suite(
+                [sc],
+                {"replicates_per_cell": 3},
+                Path(td),
+                max_workers=1,
+                hard_probes_fn=lambda t: {"negative_control_score": 1},
+            )
+        a_ab = [r for r in out["results"] if r["cond"] == "A" and r["order"] == "AB"][0]
+        self.assertEqual(a_ab["itt_summary"]["n_allocated"], 3)
+        self.assertEqual(a_ab["itt_summary"]["n_dropped"], 1)
+        self.assertEqual(a_ab["itt_summary"]["scores"], [0.0, 1.0, 1.0])
+        self.assertEqual(a_ab["per_protocol_summary"]["n_completed"], 2)
+        keys = list(a_ab.keys())
+        self.assertLess(
+            keys.index("itt_summary"), keys.index("per_protocol_summary")
+        )
+        self.assertEqual(calls["n"], 12)
 
 if __name__ == "__main__":
     unittest.main()

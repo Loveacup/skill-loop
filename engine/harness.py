@@ -254,11 +254,22 @@ def run_replicates(
             f"model '{model}' is not in authorized allowlist: {sorted(allow)}"
         )
 
+    def _decode_timeout_stream(value) -> str:
+        if value is None:
+            return ""
+        if isinstance(value, bytes):
+            return value.decode("utf-8", errors="replace")
+        if isinstance(value, str):
+            return value
+        return str(value)
+
     def _timeout_placeholder(idx: int, exc: subprocess.TimeoutExpired, elapsed_s: float) -> dict:
-        raw_output = getattr(exc, "output", None) or getattr(exc, "stderr", None) or ""
-        if isinstance(raw_output, bytes):
-            raw_output = raw_output.decode("utf-8", errors="replace")
-        combined = f"{raw_output} {exc}"
+        # Decode and inspect both output and stderr independently: ordinary
+        # progress on one stream must never mask a 403/429/quota/auth signal
+        # on the other. Covers bytes and str streams.
+        out_text = _decode_timeout_stream(getattr(exc, "output", None))
+        err_text = _decode_timeout_stream(getattr(exc, "stderr", None))
+        combined = "\n".join(part for part in (out_text, err_text, str(exc)) if part)
         signals = detect_error_signals(combined)
         if signals:
             raise AuthorizedModelError(
