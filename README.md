@@ -1,23 +1,27 @@
 # skill-loop
 
-[中文文档](README.zh-CN.md)
-
 Portable kernel for authoring, auditing, pruning, and evolving Agent Skills and agent instructions (`SKILL.md`, `AGENTS.md`, `SOUL.md`, automations, layered memory, and code repositories).
 
 Repository: [https://github.com/Loveacup/skill-loop](https://github.com/Loveacup/skill-loop) · [Changelog](CHANGELOG.md)
 
 ## Evolution from `skill-authoring`
 
-`skill-loop` (`v2.4.0`) evolves from `Loveacup/skill-authoring` (`v6.3.2`) into a leaner, code-first, self-verifying dual-wing package with full Git history preserved. Obsolete prose-only guides and assets from `v6.3.2` were replaced by compact surface modules, a zero-dependency Python 3.9+ validation/evaluation engine, and a machine-readable causal failure graph ([graph.json](graph.json)).
+`skill-loop` (`v2.5.0`) evolves from `Loveacup/skill-authoring` (`v6.3.2`) into a leaner, code-first, self-verifying dual-wing package with full Git history preserved. Obsolete prose-only guides and assets from `v6.3.2` were replaced by compact surface modules, a zero-dependency Python 3.9+ validation/evaluation engine, and a machine-readable causal failure graph ([graph.json](graph.json)).
 
 ## Dual-Wing Architecture
 
 See [SKILL.md](SKILL.md) for the entrypoint specification.
 
-- **Mode A — Build (立)**: Durability filter (`model-crutch` vs `compounding`), truncation-surviving discovery and co-located prohibitions, and attribution-backed experience evolution ([references/authoring-and-collection.md](references/authoring-and-collection.md), [references/experience-evolution.md](references/experience-evolution.md)).
-- **Mode B — Prune & Harden (破)**: Failure-trace retro clustering (`engine/retro.py`), code-first net subtraction, execution-backed AutoResearch with hardened anti-essay-illusion gates (`engine/runner.py`, `engine/autoresearch.py`), and causal failure graph coverage ([graph.json](graph.json), [engine/graph_loop.py](engine/graph_loop.py)).
+- **Mode A — Build**: Durability filter (`model-crutch` vs `compounding`), truncation-surviving discovery and co-located prohibitions, and attribution-backed experience evolution ([references/authoring-and-collection.md](references/authoring-and-collection.md), [references/experience-evolution.md](references/experience-evolution.md)).
+- **Mode B — Prune & Harden**: Failure-trace retro clustering (`engine/retro.py`), code-first net subtraction, execution-backed AutoResearch with hardened anti-essay-illusion gates (`engine/runner.py`, `engine/autoresearch.py`), and causal failure graph coverage ([graph.json](graph.json), [engine/graph_loop.py](engine/graph_loop.py)).
 
-### What's New in `v2.4.0`
+### What's New in `v2.5.0`
+
+- **Entrypoint, preference & channel modules** ([modules/soul.md](modules/soul.md), [modules/memory.md](modules/memory.md), [modules/automation.md](modules/automation.md), [modules/skill.md](modules/skill.md)): atomic `0444` compiled-entrypoint lock overrides host self-edit prompts; audience-typed adult-decision vs teen-companionship separation; three-tier context and channel thin-shells with history readability, attachment caps, auto-delivery eligibility, and multi-app clarification; weekly `(trigger_context, calibrated_proportion, stop_boundary)` preference distillation with zero-model absolute-term lint plus safety counterexamples and `>=10%` L1 headroom; layered cross-seat routing, closed-consume self-heal, fail-closed IPC, and Decimal incremental state anchors; `--mounted` vs `--all-catalog` scoping plus Same-Doc Supersession Sweep.
+- **Causal graph `2.5`** ([graph.json](graph.json)): 4 new `INV` root causes and 4 guards reach `14/14` structural root-cause coverage (guard/test edges only; not runtime proof of host locks, approval, TTL, or orphan-lock behavior) with paired v2.5 offline contract tests in [engine/test_engine.py](engine/test_engine.py).
+- **English-only portable public tree** ([SKILL.md](SKILL.md), [CHANGELOG.md](CHANGELOG.md)): `SKILL.md` at version `2.5.0` and `<=6000 B`; all public docs are portable English with no host paths or tenant identifiers.
+
+### v2.4.0 Foundations
 
 - **Engine hardening II** ([engine/transcript_audit.py](engine/transcript_audit.py), [engine/autoresearch.py](engine/autoresearch.py), [engine/harness.py](engine/harness.py), [engine/retro.py](engine/retro.py)): quote-aware shell token state machine catches bare `..`, `$HOME`, and nested `bash -c`/`sh -c` while exempting `awk`/`sed`/`grep` regex args; strict `has_execution_probe is True` and missing-`spread` `NO_ENTRY`; configurable `DOC_SUFFIXES` (e.g. `.id`) for `opened_counts`; `--check-source-completeness` and `(layer, root_cause/plugin)` bucketed dedupe.
 - **Observability, state bounding & anti-self-attestation modules** ([modules/repo.md](modules/repo.md), [modules/automation.md](modules/automation.md), [modules/skill.md](modules/skill.md)): no terminal-state overwrite, unit-consistent single-hop deltas, TTL/orphan-lock GC, narrow `--ensure`/fail-closed IPC, annual cron vs fixed windows, human-approved non-self-attested rule changes, FP/FN fixtures, and three-tier crutch pruning.

@@ -2,7 +2,7 @@
 name: skill-loop
 description: Design, author, govern, audit, and evolve Agent Skills and instructions (AGENTS.md, SOUL, memory, prompts, specs) via durability filters, failure-trace retro, code-first guards, causal graphs, and execution-backed AutoResearch.
 type: routine
-version: 2.4.2
+version: 2.5.0
 license: MIT
 ---
 
@@ -15,10 +15,11 @@ Build durable, compounding agent capabilities and prune dead prose: supply only 
 2. **Discoverable & co-located design**: Lead `description` with concrete operation + trigger moment so it survives truncation. Keep mandatory flags and **hard bans co-located in the entrypoint** — never hide active prohibitions behind narrow reference labels; verify reference archives only store passive IDs/history.
 3. **Experience loop & attribution**: Keep raw evidence, candidate experience, and adopted guidance separate; tag `INV` (cross-domain) vs `DOM` (domain-local); isolate held-out rubrics/answers at intake; attribute atomic logical units as `helped / hurt / no_observed_effect / confounded`.
 - Load: [authoring-and-collection](references/authoring-and-collection.md) | [experience-evolution](references/experience-evolution.md)
+4. **Sovereign entrypoints & damped preferences**: Compile entrypoints as atomic `0444` artifacts overriding host self-edit prompts; separate adult-decision and teen-companionship audience archetypes, three-tier context, and channel thin-shells (readability, attachment caps, delivery eligibility, multi-app fail-closed clarification). Distill preferences weekly as `(trigger_context, calibrated_proportion, stop_boundary)` with zero-model absolute-term lint plus safety counterexamples and `>=10%` L1 headroom.
 
 ## Mode B — Audit, Code-Replace & Execution-Backed Ablation
 1. **Retro from real traces (`engine/retro.py`)**: Cluster by `(layer, root_cause/plugin)` with per-bucket dedupe (malformed JSONL warns & skips unless `strict=True`); `--check-source-completeness` flags missing `attempt`/`round` or all-green high-revision traces as suspected final-state overwrite. Never add reactive prose for a failure class code can prevent.
-2. **Code first & net subtraction**: Classify claims into `restates_code` (delete), `enforceable_as_code` (native dynamic agent-following, L1→L2 weekly inbox routing, dual-mode tenant-bin isolation, N-point lifecycle checks, header/date/retired-arch/ephemeral memory guards, stale wait/expiry checks, equals-form CLI lints, and tests FIRST, then delete prose), and `irreducible_judgment` (keep concisely).
+2. **Code first & net subtraction**: Classify claims into `restates_code` (delete), `enforceable_as_code` (native dynamic agent-following, L1→L2 weekly inbox routing, dual-mode tenant-bin isolation, N-point lifecycle checks, header/date/retired-arch/ephemeral memory guards, stale wait/expiry checks, equals-form CLI lints, `--mounted` vs `--all-catalog` scope maps, and tests FIRST, then delete prose), and `irreducible_judgment` (keep concisely).
 3. **Execution-backed AutoResearch (`engine/runner.py`, `engine/autoresearch.py`)**:
    - **Eligibility gate**: Skip LLM ablations on routine `<8 KB` docs or bugfixes — use deterministic tests and live probes. Reserve AutoResearch for heavy (`>=8 KB`) skills, code repos with tests, or data-backed decision modules.
    - **Hardened anti-essay gate**: Reject single-turn/non-allowlist modes (`sandbox|exec|repo|tool` + strict `has_execution_probe is True`), non-finite scores (`NaN/Inf`), shell/tilde/`$HOME`/`..`/`bash -c` sandbox escapes (`out_of_sandbox_reads > 0`), missing/non-finite `spread` when `max_spread` is set (`NO_ENTRY`), `spread > max_spread`, or any miss on `hard_safety_criteria`. Require frozen protocol SHA-256, `n=3`, and dual non-self judges.

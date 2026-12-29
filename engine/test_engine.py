@@ -477,14 +477,14 @@ class TestSkillLoopEngine(unittest.TestCase):
 
     def test_graph_v24_schema_and_cross_layer_coverage(self):
         g = graph_loop.load_graph(ENGINE_DIR.parent / "graph.json")
-        self.assertEqual(g["schema_version"], "2.4")
+        self.assertEqual(g["schema_version"], "2.5")
         nodes_by_id = {n["id"]: n for n in g["nodes"]}
-        self.assertIn("v2.4.0", nodes_by_id["meta:skill-loop"]["label"])
+        self.assertIn("v2.5.0", nodes_by_id["meta:skill-loop"]["label"])
         self.assertEqual(graph_loop.validate_graph(g), [])
         cov = graph_loop.causal_coverage(g)
-        self.assertEqual(cov["total_root_causes"], 10)
-        self.assertEqual(cov["prevented_count"], 10)
-        self.assertEqual(cov["verified_count"], 10)
+        self.assertEqual(cov["total_root_causes"], 14)
+        self.assertEqual(cov["prevented_count"], 14)
+        self.assertEqual(cov["verified_count"], 14)
         self.assertEqual(cov["uncovered_root_causes"], [])
         self.assertEqual(cov["unverified_root_causes"], [])
 
@@ -534,6 +534,108 @@ class TestSkillLoopEngine(unittest.TestCase):
         ):
             self.assertIn(guard_id, nodes_by_id)
             self.assertEqual(nodes_by_id[guard_id]["kind"], "guard")
+
+    def test_v25_module_contracts_graph_edges_and_skill_budget(self):
+        pkg = ENGINE_DIR.parent
+        skill_raw = (pkg / "SKILL.md").read_bytes()
+        self.assertLessEqual(len(skill_raw), 6000)
+        skill_text = skill_raw.decode("utf-8")
+        self.assertRegex(skill_text, r"(?m)^version: 2\.5\.0$")
+
+        soul = (pkg / "modules" / "soul.md").read_text(encoding="utf-8")
+        self.assertIn("## 6. Compiled Entrypoint Sovereignty, Audience-Typed Archetypes & Asymmetric Channel Thin-Shells", soul)
+        for token in (
+            "0444", "atomic", "host self-modification", "single-sentence", "emotion",
+            "adult decision-support", "teen companionship", "three-tier context",
+            "background wakeup", "owner/needs-you card", "clarifying sentence",
+            "thin-shell", "history readability", "attachment count/size caps",
+            "auto-delivery eligibility", "multiple apps/channels",
+        ):
+            self.assertIn(token, soul.lower(), f"soul missing: {token}")
+
+        memory = (pkg / "modules" / "memory.md").read_text(encoding="utf-8")
+        self.assertIn("## 4. Damped Preference Loop & Ratchet Headroom Law", memory)
+        for token in (
+            "trigger_context", "calibrated_proportion", "stop_boundary", "every week",
+            "zero-token", "absolute", "safety-isolation", "counterexamples",
+            "zero false positives", "memory.md", ">=10%", "99%",
+        ):
+            self.assertIn(token, memory.lower(), f"memory missing: {token}")
+
+        automation = (pkg / "modules" / "automation.md").read_text(encoding="utf-8")
+        self.assertIn("## 6. ", automation)
+        for token in (
+            "layered routing", "cron", "webhook", "owner card", "originating source",
+            "l1 ops", "closed", "self-healing", "ipc timeout", "network error",
+            "fail closed", "decimal", "thresholds", "same-day", "static footer",
+            "analyzed", "downstream step succeeds",
+        ):
+            self.assertIn(token, automation.lower(), f"automation missing: {token}")
+
+        skill = (pkg / "modules" / "skill.md").read_text(encoding="utf-8")
+        self.assertIn("## 3. ", skill)
+        for token in (
+            "--mounted", "--all-catalog", "`0` hard violations", "cold/frozen",
+            "frozen prompt", "same-doc supersession sweep", "same round",
+            "old templates", "old counts",
+        ):
+            self.assertIn(token, skill.lower(), f"skill module missing: {token}")
+
+        methodology = (pkg / "references" / "methodology-loop.md").read_text(encoding="utf-8")
+        for token in ("(v2.5)", "schema `2.5`", "14/14", "prevented_by", "verified_by", "contract tests"):
+            self.assertIn(token, methodology.lower(), f"methodology missing: {token}")
+        self.assertIn("## [2.5.0]", (pkg / "CHANGELOG.md").read_text(encoding="utf-8"))
+        for fp in sorted(pkg.rglob("*")):
+            rel = fp.relative_to(pkg)
+            if not fp.is_file() or any(part in (".git", "__pycache__") for part in rel.parts):
+                continue
+            raw = fp.read_bytes()
+            if b"\x00" in raw[:8192]:
+                continue
+            text = raw.decode("utf-8", errors="replace")
+            self.assertFalse(
+                any(0x3400 <= ord(ch) <= 0x9FFF for ch in text),
+                f"non-English public-tree text in {rel.as_posix()}",
+            )
+
+        g = graph_loop.load_graph(pkg / "graph.json")
+        nodes_by_id = {n["id"]: n for n in g["nodes"]}
+        edges = {(e["from"], e["to"], e["type"]) for e in g["edges"]}
+        new_rcs = (
+            "rc:uncompiled_entrypoint_and_audience_drift",
+            "rc:damped_preference_overreach_and_ceiling_hug",
+            "rc:cross_seat_direct_dispatch_and_state_replay",
+            "rc:active_vs_catalog_scope_confusion_and_stale_supersession",
+        )
+        new_guards = (
+            "guard:compiled_entrypoint_sovereignty",
+            "guard:damped_preference_and_headroom_lint",
+            "guard:layered_dispatch_fail_closed_and_incremental_anchor",
+            "guard:mounted_scope_and_supersession_sweep",
+        )
+        for rc_id in new_rcs:
+            self.assertIn(rc_id, nodes_by_id)
+            self.assertEqual(nodes_by_id[rc_id]["kind"], "root_cause")
+            self.assertEqual(nodes_by_id[rc_id]["scope"], "INV")
+            self.assertIn(("test:v25_module_contracts", rc_id, "verified_by"), edges)
+            self.assertTrue(any(e[1] == rc_id and e[2] == "caused_by" for e in edges))
+            self.assertTrue(any(e[1] == rc_id and e[2] == "prevented_by" for e in edges))
+        for guard_id, rc_id in zip(new_guards, new_rcs):
+            self.assertIn(guard_id, nodes_by_id)
+            self.assertEqual(nodes_by_id[guard_id]["kind"], "guard")
+            self.assertIn((guard_id, rc_id, "prevented_by"), edges)
+            self.assertTrue(any(e[0] == guard_id and e[2] == "supersedes_prose" for e in edges))
+        for node in g["nodes"]:
+            if node.get("kind") == "root_cause":
+                rc_id = node["id"]
+                self.assertTrue(any(e[1] == rc_id and e[2] == "prevented_by" for e in edges), rc_id)
+                self.assertTrue(any(e[1] == rc_id and e[2] == "verified_by" for e in edges), rc_id)
+        cov = graph_loop.causal_coverage(g)
+        self.assertEqual(cov["total_root_causes"], len(new_rcs) + 10)
+        self.assertEqual(cov["prevented_count"], cov["total_root_causes"])
+        self.assertEqual(cov["verified_count"], cov["total_root_causes"])
+        self.assertEqual(cov["uncovered_root_causes"], [])
+        self.assertEqual(cov["unverified_root_causes"], [])
 
     def test_check_py_portable_standalone_clean_and_leaks(self):
         check_script = ENGINE_DIR.parent / "scripts" / "check.py"

@@ -2,6 +2,20 @@
 
 All notable changes to `skill-loop` are documented in this file.
 
+## [2.5.0] - 2026-12-29
+
+### Module contracts
+- `modules/soul.md`: new §6 — atomic `0444` compiled-entrypoint lock core overriding host self-modification prompts, single-sentence emotion no-rewrite sovereignty, audience-typed adult-decision vs teen-companionship separation, three-tier context switching, background wakeup vs entry-face one-sentence clarification, and asymmetric channel thin-shells (history readability, attachment caps, auto-delivery eligibility, fail-closed multi-app targeting).
+- `modules/memory.md`: new §4 — weekly `(trigger_context, calibrated_proportion, stop_boundary)` damped preference distillation, zero-model extreme-absolute term lint paired with safety-isolation/compliance hard-line counterexamples at zero false positives, and L1 `MEMORY.md` headroom `>=10%` to prevent 99% ceiling pinning.
+- `modules/automation.md` §6: layered routing for cross-seat cron/webhook dispatch with no specialist direct owner card and return-to-source, L1 ops noise suppression for own automations, closed-consume self-healing, fail-closed unknown IPC/network state, exact `Decimal` incremental state anchors, same-day announcement suppression with static footer, and `analyzed` only after downstream success.
+- `modules/skill.md` §3: `--mounted` active self-managed `0` hard violations vs `--all-catalog` cold/frozen prompt, plus Same-Doc Supersession Sweep clearing old templates/counts in the same round.
+
+### Causal graph, docs and tests
+- `graph.json`: schema `2.5` adds four `INV` root causes and four guards (`14/14` structural coverage via `prevented_by`/`verified_by` edges, structural mapping only, not runtime proof of host locks or agent behavior), paired with real offline contract tests in `engine/test_engine.py`.
+- `references/methodology-loop.md`: documents the v2.5 failure classes and paired structural-vs-runtime verification boundary.
+- `SKILL.md`: version `2.5.0`, `<=6000 B`; `engine/test_engine.py`: v2.5 module-contract, graph-edge, and byte-budget regression tests.
+- `README.md`: English-only portable public tree refreshed for `v2.5.0`; removed the non-English translated README to satisfy the pure portable English public-tree requirement.
+
 ## [2.4.2] - 2026-12-29
 
 ### Windows portability fixes

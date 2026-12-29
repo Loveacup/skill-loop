@@ -1,11 +1,11 @@
 {
-  "schema_version": "2.4",
+  "schema_version": "2.5",
   "name": "skill-loop-causal-graph",
   "description": "Portable Causal Failure Graph + Feedback Loop schema linking real failure modes, shared root causes, executable guards, regression tests, and pruned agent prose surfaces.",
   "nodes": [
     {
       "id": "meta:skill-loop",
-      "label": "skill-loop Kernel (v2.4.0)",
+      "label": "skill-loop Kernel (v2.5.0)",
       "kind": "meta"
     },
     {
@@ -94,6 +94,30 @@
       "scope": "INV"
     },
     {
+      "id": "rc:uncompiled_entrypoint_and_audience_drift",
+      "label": "Host self-modification prompts or one-sentence emotion rewrite compiled entrypoints, audience/context tiers drift, or background/channel thin-shells overreach",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:damped_preference_overreach_and_ceiling_hug",
+      "label": "Unbounded absolute preference rules, safety-hardline false positives, or L1 memory pinned at 99% without headroom",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:cross_seat_direct_dispatch_and_state_replay",
+      "label": "Specialist direct owner-card dispatch, lost dispatch source, fail-open IPC, float threshold drift, replayed same-day announcements, or analyzed marked before downstream success",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
+      "id": "rc:active_vs_catalog_scope_confusion_and_stale_supersession",
+      "label": "Conflating mounted active skills with frozen catalog inventory and leaving old templates or old counts after same-document supersession",
+      "kind": "root_cause",
+      "scope": "INV"
+    },
+    {
       "id": "guard:live_cutover_probe",
       "label": "Live Post-Cutover Probe (daemon + signature + port + same-volume)",
       "kind": "guard"
@@ -144,8 +168,33 @@
       "kind": "guard"
     },
     {
+      "id": "guard:compiled_entrypoint_sovereignty",
+      "label": "Atomic 0444 Entrypoint Lock, Audience-Typed Archetype Separation, Three-Tier Context & Asymmetric Channel Thin-Shell Guard",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:damped_preference_and_headroom_lint",
+      "label": "Weekly Damped Preference Tuple Distillation, Zero-Model Absolute-Term Lint with Safety Counterexamples & >=10% L1 Headroom Guard",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:layered_dispatch_fail_closed_and_incremental_anchor",
+      "label": "Layered Cross-Seat Routing, Closed-Consume Self-Heal, Fail-Closed IPC & Decimal Incremental State-Anchor Guard",
+      "kind": "guard"
+    },
+    {
+      "id": "guard:mounted_scope_and_supersession_sweep",
+      "label": "Mounted-vs-All-Catalog Scope Guard & Same-Doc Supersession Sweep",
+      "kind": "guard"
+    },
+    {
       "id": "test:engine_and_guards",
       "label": "Offline Deterministic Unit & Contract Test Suite",
+      "kind": "regression_test"
+    },
+    {
+      "id": "test:v25_module_contracts",
+      "label": "v2.5 Module Contract, Causal Graph & Portable Verification Tests",
       "kind": "regression_test"
     }
   ],
@@ -515,6 +564,126 @@
       "to": "surface:repos",
       "type": "supersedes_prose",
       "reason": "Replaces prose-only observability, gating, and bounded-state reminders with executable checks."
+    },
+    {
+      "from": "surface:instructions",
+      "to": "rc:uncompiled_entrypoint_and_audience_drift",
+      "type": "caused_by",
+      "reason": "Host self-modification prompts or single-sentence emotion rewrite compiled entrypoints, while audience/context rules drift without typed templates."
+    },
+    {
+      "from": "surface:automations",
+      "to": "rc:uncompiled_entrypoint_and_audience_drift",
+      "type": "caused_by",
+      "reason": "Background wakeups and channel thin-shells can cross levels or overreach targeting without compiled entrypoint constraints."
+    },
+    {
+      "from": "surface:memory",
+      "to": "rc:damped_preference_overreach_and_ceiling_hug",
+      "type": "caused_by",
+      "reason": "Preference memory accumulates one-way absolute persona rules and fills L1 with no headroom."
+    },
+    {
+      "from": "surface:instructions",
+      "to": "rc:damped_preference_overreach_and_ceiling_hug",
+      "type": "caused_by",
+      "reason": "Single-sentence feedback mutates persona rules outside damped preference tuples."
+    },
+    {
+      "from": "surface:automations",
+      "to": "rc:cross_seat_direct_dispatch_and_state_replay",
+      "type": "caused_by",
+      "reason": "Cron/webhook/cross-seat triggers can bypass layered routing, fail open on unknown IPC, and replay stale state."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:cross_seat_direct_dispatch_and_state_replay",
+      "type": "caused_by",
+      "reason": "Automation skill runbooks drift on Decimal incremental anchors and analyzed-after-success gates."
+    },
+    {
+      "from": "surface:skills",
+      "to": "rc:active_vs_catalog_scope_confusion_and_stale_supersession",
+      "type": "caused_by",
+      "reason": "Mounted active skills and all-catalog frozen inventory are conflated, and superseded templates or counts linger."
+    },
+    {
+      "from": "surface:instructions",
+      "to": "rc:active_vs_catalog_scope_confusion_and_stale_supersession",
+      "type": "caused_by",
+      "reason": "Entrypoints referencing superseded skill templates or counts are not swept in the same round."
+    },
+    {
+      "from": "guard:compiled_entrypoint_sovereignty",
+      "to": "rc:uncompiled_entrypoint_and_audience_drift",
+      "type": "prevented_by",
+      "reason": "Atomic 0444 lock, audience separation, three-tier context, wakeup asymmetry, and thin-shell channel caps prevent entrypoint and channel drift."
+    },
+    {
+      "from": "guard:damped_preference_and_headroom_lint",
+      "to": "rc:damped_preference_overreach_and_ceiling_hug",
+      "type": "prevented_by",
+      "reason": "Weekly tuple distillation, zero-model absolute-term lint with safety counterexamples, and >=10% L1 headroom prevent preference overreach and ceiling pinning."
+    },
+    {
+      "from": "guard:layered_dispatch_fail_closed_and_incremental_anchor",
+      "to": "rc:cross_seat_direct_dispatch_and_state_replay",
+      "type": "prevented_by",
+      "reason": "Layered routing, closed-consume self-healing, fail-closed IPC, Decimal thresholds, same-day suppression, and analyzed-after-success prevent dispatch and replay faults."
+    },
+    {
+      "from": "guard:mounted_scope_and_supersession_sweep",
+      "to": "rc:active_vs_catalog_scope_confusion_and_stale_supersession",
+      "type": "prevented_by",
+      "reason": "Mounted vs all-catalog scoping and same-round Same-Doc Supersession Sweep prevent frozen-prompt confusion and stale template/count residue."
+    },
+    {
+      "from": "test:v25_module_contracts",
+      "to": "rc:uncompiled_entrypoint_and_audience_drift",
+      "type": "verified_by",
+      "reason": "Offline contract tests assert section title, 0444 lock core, audience separation, three-tier context, wakeup asymmetry, and channel thin-shell clauses."
+    },
+    {
+      "from": "test:v25_module_contracts",
+      "to": "rc:damped_preference_overreach_and_ceiling_hug",
+      "type": "verified_by",
+      "reason": "Offline contract tests assert weekly tuple fields, zero-model absolute-term lint with safety counterexamples, and >=10% L1 headroom clauses."
+    },
+    {
+      "from": "test:v25_module_contracts",
+      "to": "rc:cross_seat_direct_dispatch_and_state_replay",
+      "type": "verified_by",
+      "reason": "Offline contract tests assert layered routing, closed-consume fail-closed semantics, Decimal incremental anchors, suppression, and analyzed-after-success clauses."
+    },
+    {
+      "from": "test:v25_module_contracts",
+      "to": "rc:active_vs_catalog_scope_confusion_and_stale_supersession",
+      "type": "verified_by",
+      "reason": "Offline contract tests assert --mounted vs --all-catalog scope and Same-Doc Supersession Sweep same-round cleanup clauses."
+    },
+    {
+      "from": "guard:compiled_entrypoint_sovereignty",
+      "to": "surface:instructions",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only entrypoint self-edit, audience, wakeup, and channel constraints with compiled-entrypoint and template-lint contracts."
+    },
+    {
+      "from": "guard:damped_preference_and_headroom_lint",
+      "to": "surface:memory",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only memory preference and budget reminders with deterministic lint and cap contracts."
+    },
+    {
+      "from": "guard:layered_dispatch_fail_closed_and_incremental_anchor",
+      "to": "surface:automations",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only routing, IPC, and state-anchor reminders with deterministic automation contracts."
+    },
+    {
+      "from": "guard:mounted_scope_and_supersession_sweep",
+      "to": "surface:skills",
+      "type": "supersedes_prose",
+      "reason": "Replaces prose-only mounted/catalog and supersession reminders with executable scope and sweep checks."
     }
   ]
 }
