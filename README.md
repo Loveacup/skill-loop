@@ -8,7 +8,7 @@ Repository: [https://github.com/Loveacup/skill-loop](https://github.com/Loveacup
 
 ## Evolution from `skill-authoring`
 
-`skill-loop` (`v2.6.2`) evolves from `Loveacup/skill-authoring` (`v6.3.2`) into a leaner, code-first, self-verifying dual-wing package with full Git history preserved. Obsolete prose-only guides and assets from `v6.3.2` were replaced by compact surface modules, a zero-dependency Python 3.9+ validation/evaluation engine, and a machine-readable causal failure graph ([graph.json](graph.json)).
+`skill-loop` (`v2.6.3`) evolves from `Loveacup/skill-authoring` (`v6.3.2`) into a leaner, code-first, self-verifying dual-wing package with full Git history preserved. Obsolete prose-only guides and assets from `v6.3.2` were replaced by compact surface modules, a zero-dependency Python 3.9+ validation/evaluation engine, and a machine-readable causal failure graph ([graph.json](graph.json)).
 
 ## Dual-Wing Architecture
 

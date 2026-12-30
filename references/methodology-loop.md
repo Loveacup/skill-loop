@@ -9,6 +9,7 @@
 1. **Retro (`engine/retro.py`)**: Cluster real incidents, rollbacks, and reworks by `(layer, root_cause/plugin)` with per-bucket dedupe (`scope` marks `INV` = cross-domain invariant vs `DOM` = domain-specific). Rank by impact and emit code-first remediation targets; `--check-source-completeness` warns when traces lack `attempt`/`round` or high-revision records look all-green (suspected terminal-state overwrite).
 2. **Code-First Enforcement & Net Subtraction**:
    - Prefer native runtime primitives over custom wrapper scripts.
+   - When choosing what to automate, diagnosing a plateau or reviewing a refactor before sealed evaluation, follow [Crystallization routing and anti-golf guards](experience-evolution.md#5-crystallization-routing-peak-then-compress--anti-golf-guards).
    - Put checkable rules into types, schema validators, live post-cutover probes, and linters whose failure output includes **Remediation Injection** (exact fix instructions at failure time, zero tokens when healthy).
    - Apply the **Net Subtraction Principle**: every change should leave fewer total rules/scripts/schedules or strictly tighter machine enforcement than before.
 3. **Execution-Backed AutoResearch (`engine/runner.py`, `engine/autoresearch.py`)**:

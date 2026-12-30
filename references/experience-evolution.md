@@ -32,3 +32,21 @@ Markdown guides an executing agent; it does not schedule jobs or capture hooks o
 ## 4. Unattended Next-Use & Reporting Isolation Checks
 - **Unattended retrieval check**: test a small held-out set of natural paraphrases and lookalike opt-out requests in a fresh session without naming the prior incident; track *missed recalls* and *false intrusions* separately (getting quieter by missing needed guidance is not an improvement).
 - **Automated reporting sink checks**: before changing live automated notifications or issue writers, test against an isolated sink for **Routing** (select open vs closed same-title threads by stable ID), **Replay** (idempotent settlement before retry), and **Privacy/Authority** (synthetic sensitive record blocked or redacted; reused code never inherits posting permission).
+
+## 5. Crystallization Routing, Peak-Then-Compress & Anti-Golf Guards
+
+### Route by what can be verified
+- Use fully deterministic code or an abstract syntax tree (AST) only when a closed formal grammar, schema or state machine defines the task and an unambiguous oracle decides correctness.
+- For high-stakes decisions with few examples, write individually auditable rule expressions. Require domain expert sign-off on each rule before promotion. Never auto-promote a bundle.
+- Keep scalar or prior calibration independent of rules. Exempt safety overrides and threshold floors from calibration.
+- Never refit bias on residuals skewed by rule filtering. Freeze temperature scaling when calibration samples are insufficient.
+- For low-prevalence endpoints, require negative log-likelihood (NLL) and Brier score checks plus zero loss of safety-critical recall. Top-1 accuracy alone cannot qualify a change.
+- For open-ended language, automate only compact guards against structural smuggling. Require a zero false-negative rate on the test set.
+- Isolate ambiguous or unmatched clauses for independent semantic review. Stop adding regex exceptions.
+
+### Peak, then compress
+- When progress stalls, identify an assumption shared by failed candidates. Run the smallest probe that distinguishes it from a competing explanation.
+- Once development metrics peak, save the best candidate. Before opening the sealed evaluation, run a separate compression pass.
+- Reduce per-function cyclomatic complexity and prune dead branches. Replay development checks and keep the refactor only if it preserves the peak results.
+- Gate evaluation rigor and implementation readability independently. Reject byte-count acceptance criteria, untestable monoliths and obfuscation through compressed or encoded payloads or `eval`/`exec` wrappers.
+- Generate offline state exclusively through `fit(data)`, separate from inference. Ship the generating code, a data digest and the frozen protocol’s SHA-256 with the state.

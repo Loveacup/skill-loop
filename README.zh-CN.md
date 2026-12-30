@@ -8,7 +8,7 @@
 
 ## 从 `skill-authoring` 演进
 
-`skill-loop`（`v2.6.2`）保留完整 Git 历史，由 `Loveacup/skill-authoring`（`v6.3.2`）演进而来，收敛为更精炼、代码优先、可自检的双翼结构。旧版 `v6.3.2` 中偏文档化的冗余说明与资源已替换为紧凑的领域模块、零依赖 Python 3.9+ 校验与评测引擎，以及机器可读的因果失效图（[graph.json](graph.json)）。
+`skill-loop`（`v2.6.3`）保留完整 Git 历史，由 `Loveacup/skill-authoring`（`v6.3.2`）演进而来，收敛为更精炼、代码优先、可自检的双翼结构。旧版 `v6.3.2` 中偏文档化的冗余说明与资源已替换为紧凑的领域模块、零依赖 Python 3.9+ 校验与评测引擎，以及机器可读的因果失效图（[graph.json](graph.json)）。
 
 ## 双翼架构
 
