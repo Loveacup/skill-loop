@@ -483,7 +483,7 @@ class TestSkillLoopEngine(unittest.TestCase):
         g = graph_loop.load_graph(ENGINE_DIR.parent / "graph.json")
         self.assertEqual(g["schema_version"], "2.6")
         nodes_by_id = {n["id"]: n for n in g["nodes"]}
-        self.assertIn("v2.6.1", nodes_by_id["meta:skill-loop"]["label"])
+        self.assertIn("v2.6.2", nodes_by_id["meta:skill-loop"]["label"])
         self.assertEqual(graph_loop.validate_graph(g), [])
         cov = graph_loop.causal_coverage(g)
         self.assertEqual(cov["total_root_causes"], 18)
@@ -544,7 +544,7 @@ class TestSkillLoopEngine(unittest.TestCase):
         skill_raw = (pkg / "SKILL.md").read_bytes()
         self.assertLess(len(skill_raw), 8192)
         skill_text = skill_raw.decode("utf-8")
-        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.1\r?$")
+        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.2\r?$")
 
         soul = (pkg / "modules" / "soul.md").read_text(encoding="utf-8")
         self.assertIn("## 6. Compiled Entrypoint Sovereignty, Audience-Typed Archetypes & Asymmetric Channel Thin-Shells", soul)
@@ -2486,7 +2486,7 @@ class TestSkillLoopEngine(unittest.TestCase):
         skill_raw = (pkg / "SKILL.md").read_bytes()
         self.assertLess(len(skill_raw), 8192)
         skill_text = skill_raw.decode("utf-8")
-        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.1\r?$")
+        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.2\r?$")
         readme = (pkg / "README.md").read_text(encoding="utf-8")
         self.assertIn("v2.6.1", readme)
         self.assertIn("verbosity_bias", readme)
@@ -2501,7 +2501,7 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertEqual(graph_loop.validate_graph(g), [])
         nodes = {n["id"]: n for n in g["nodes"]}
         edges = {(e["from"], e["to"], e["type"]) for e in g["edges"]}
-        self.assertIn("v2.6.1", nodes["meta:skill-loop"]["label"])
+        self.assertIn("v2.6.2", nodes["meta:skill-loop"]["label"])
         new_rcs = (
             "rc:eval_blinding_leakage",
             "rc:negative_control_order_and_verbosity_bias",
@@ -3105,7 +3105,7 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertLess(len(crlf), 8192)
         for data in (lf, crlf):
             self.assertRegex(
-                data.decode("utf-8"), r"(?m)^version: 2\.6\.1\r?$"
+                data.decode("utf-8"), r"(?m)^version: 2\.6\.2\r?$"
             )
 
 
@@ -3392,7 +3392,7 @@ class TestSkillLoopEngine(unittest.TestCase):
         self.assertLess(len(skill_raw), 8192)
         self.assertLess(len(skill_raw.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")), 8192)
         skill_text = skill_raw.decode("utf-8")
-        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.1\r?$")
+        self.assertRegex(skill_text, r"(?m)^version: 2\.6\.2\r?$")
         for token in (
             "R2 trust isolation",
             "untrusted",

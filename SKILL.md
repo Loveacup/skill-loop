@@ -2,7 +2,7 @@
 name: skill-loop
 description: Design, author, govern, audit, and evolve Agent Skills and instructions (AGENTS.md, SOUL, memory, prompts, specs) via durability filters, failure-trace retro, code-first guards, causal graphs, and execution-backed AutoResearch.
 type: routine
-version: 2.6.1
+version: 2.6.2
 license: MIT
 ---
 

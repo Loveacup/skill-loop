@@ -2,6 +2,10 @@
 
 All notable changes to `skill-loop` are documented in this file.
 
+## [2.6.2] - 2026-12-30
+
+- Fixed a Windows newline mismatch in `freeze_protocol()`. The SHA-256 digest now covers the exact UTF-8 bytes written to disk, including LF line endings.
+
 ## [2.6.1] - 2026-12-30
 
 ### R2 trust isolation and fail-closed gates

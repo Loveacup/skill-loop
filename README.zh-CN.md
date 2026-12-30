@@ -8,7 +8,7 @@
 
 ## 从 `skill-authoring` 演进
 
-`skill-loop`（`v2.6.1`）保留完整 Git 历史，由 `Loveacup/skill-authoring`（`v6.3.2`）演进而来，收敛为更精炼、代码优先、可自检的双翼结构。旧版 `v6.3.2` 中偏文档化的冗余说明与资源已替换为紧凑的领域模块、零依赖 Python 3.9+ 校验与评测引擎，以及机器可读的因果失效图（[graph.json](graph.json)）。
+`skill-loop`（`v2.6.2`）保留完整 Git 历史，由 `Loveacup/skill-authoring`（`v6.3.2`）演进而来，收敛为更精炼、代码优先、可自检的双翼结构。旧版 `v6.3.2` 中偏文档化的冗余说明与资源已替换为紧凑的领域模块、零依赖 Python 3.9+ 校验与评测引擎，以及机器可读的因果失效图（[graph.json](graph.json)）。
 
 ## 双翼架构
 
@@ -16,6 +16,10 @@
 
 - **Mode A — 立（Build）**：耐久性过滤（区分短期 `model-crutch` 与长期 `compounding` 资产）、抗截断发现与同位约束（硬禁令不藏入窄标签子文档），以及基于归因隔离的经验演进（[references/authoring-and-collection.md](references/authoring-and-collection.md)、[references/experience-evolution.md](references/experience-evolution.md)）。
 - **Mode B — 破（Prune & Harden）**：基于真实失败轨迹的复盘聚类（`engine/retro.py`）、代码优先的净减法重构、带强化反论文幻觉门禁的执行型 AutoResearch（`engine/runner.py`、`engine/autoresearch.py`），以及因果失效图覆盖校验（[graph.json](graph.json)、[engine/graph_loop.py](engine/graph_loop.py)）。
+
+### `v2.6.2` 修复
+
+`freeze_protocol()` 在 Windows、macOS 和 Linux 上统一使用 LF 换行，写入文件与计算摘要使用同一份 UTF-8 字节。
 
 ### `v2.6.1` 新增内容
 

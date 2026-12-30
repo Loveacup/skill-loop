@@ -39,10 +39,10 @@ DEFAULT_ABLATION_MIN_BYTES = 8192
 
 
 def freeze_protocol(protocol: dict, path: Path) -> str:
-    canonical = json.dumps(protocol, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+    canonical = (json.dumps(protocol, ensure_ascii=False, sort_keys=True, indent=2) + "\n").encode("utf-8")
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(canonical, encoding="utf-8")
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    path.write_bytes(canonical)
+    return hashlib.sha256(canonical).hexdigest()
 
 
 def check_ablation_eligibility(

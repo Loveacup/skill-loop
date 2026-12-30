@@ -8,7 +8,7 @@ Repository: [https://github.com/Loveacup/skill-loop](https://github.com/Loveacup
 
 ## Evolution from `skill-authoring`
 
-`skill-loop` (`v2.6.1`) evolves from `Loveacup/skill-authoring` (`v6.3.2`) into a leaner, code-first, self-verifying dual-wing package with full Git history preserved. Obsolete prose-only guides and assets from `v6.3.2` were replaced by compact surface modules, a zero-dependency Python 3.9+ validation/evaluation engine, and a machine-readable causal failure graph ([graph.json](graph.json)).
+`skill-loop` (`v2.6.2`) evolves from `Loveacup/skill-authoring` (`v6.3.2`) into a leaner, code-first, self-verifying dual-wing package with full Git history preserved. Obsolete prose-only guides and assets from `v6.3.2` were replaced by compact surface modules, a zero-dependency Python 3.9+ validation/evaluation engine, and a machine-readable causal failure graph ([graph.json](graph.json)).
 
 ## Dual-Wing Architecture
 
@@ -16,6 +16,10 @@ See [SKILL.md](SKILL.md) for the entrypoint specification.
 
 - **Mode A — Build**: Durability filter (`model-crutch` vs `compounding`), truncation-surviving discovery and co-located prohibitions, and attribution-backed experience evolution ([references/authoring-and-collection.md](references/authoring-and-collection.md), [references/experience-evolution.md](references/experience-evolution.md)).
 - **Mode B — Prune & Harden**: Failure-trace retro clustering (`engine/retro.py`), code-first net subtraction, execution-backed AutoResearch with hardened anti-essay-illusion gates (`engine/runner.py`, `engine/autoresearch.py`), and causal failure graph coverage ([graph.json](graph.json), [engine/graph_loop.py](engine/graph_loop.py)).
+
+### What's New in `v2.6.2`
+
+`freeze_protocol()` now writes and hashes the same UTF-8 bytes with LF line endings on Windows, macOS, and Linux.
 
 ### What's New in `v2.6.1`
 
